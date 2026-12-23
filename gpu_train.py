@@ -522,12 +522,20 @@ def _train(args, model, optimizer, summary, stream, clip_stats, pools, *, rollou
             stack.callback(backward_stream.synchronize)
             executor = stack.enter_context(ThreadPoolExecutor(1, thread_name_prefix="batch-backward"))
             print("同一バッチ内で CPU 対局と GPU 逆伝播を並行実行")
+        capture = None
+        updates = _setting("WB_CUDA_PROFILE", 0)
+        if updates:
+            from cuda_profile import Capture
+            capture = Capture(next(model.parameters()).device, args.output,
+                              _setting("WB_CUDA_WARMUP", 2), updates,
+                              math.ceil(args.games/args.batch_size))
+            stack.callback(capture.close)
         _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
-                    rollout, executor, backward_stream)
+                    rollout, executor, backward_stream, capture)
 
 
 def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
-                rollout, executor, backward_stream):
+                rollout, executor, backward_stream, capture):
     if rollout is None:
         rollout = parallel_rollout
     device = next(model.parameters()).device
@@ -565,6 +573,8 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
     entropy_enabled = entropy_coef > 0.0
 
     for start in range(0, args.games, args.batch_size):
+        if capture:
+            capture.begin(start // args.batch_size)
         begin = perf_counter()
         count = min(args.batch_size, args.games - start)
         optimizer.zero_grad(set_to_none=True)
@@ -575,7 +585,8 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
             if executor is not None and count > 1:
                 pipeline = _BatchBackward(executor, backward_stream, model, count, args.train_chunk,
                                           max_rows, used_entropy_coef, batch_entropy_sum)
-            with torch.no_grad():
+            region = capture.region("WB rollout") if capture else nullcontext()
+            with torch.no_grad(), region:
                 history, final_rewards = rollout(args, model, start, count, pools, stream, summary,
                                                  pipeline=pipeline)
         else:
@@ -624,7 +635,8 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
         if pipeline is not None:
             if history:
                 raise RuntimeError("未処理の学習履歴があります")
-            batch_entropy_count, peak_rows = pipeline.finish()
+            with capture.region("WB backward join") if capture else nullcontext():
+                batch_entropy_count, peak_rows = pipeline.finish()
             vram.rows = max(vram.rows, peak_rows)
             has_decisions = bool(pipeline.tasks)
         else:
@@ -699,6 +711,8 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
             stream.flush()
         #print(f"{start + count}/{args.games} 局、{(start + count)/(perf_counter()-started):.2f} 局/秒", flush=True)
 
+        if capture:
+            capture.finish(start // args.batch_size, count)
         speed = (
                 (start + count)
                 / (perf_counter() - started)

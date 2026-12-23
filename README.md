@@ -126,3 +126,23 @@ C++ ライブラリを再ビルドすると、train_pool のログなし H2 work
 CPU worker の標準H2 MLPは線形層から出力までをTorchScriptでまとめて呼び出します。WB_SCRIPT_MLP=0 で従来の個別演算に戻せます。
 
 WB_NATIVE_PREPARE=0 で H2 worker の入力整形をNumPyへ戻せます。既定では再ビルドされた共有ライブラリの wb_prepare が現在の共有Embeddingを直接参照し、218列の入力バッファに書き込みます。
+
+## CUDA 実機での区間計測
+
+CUDA版PyTorch、KinetoとCUPTIが使える環境で実行します。通常は無効です。下の例では最初の4更新を除いた8更新を記録します。既存の重みを保護するため未使用の出力名を指定してください。
+
+```powershell
+python build_native.py
+$env:WB_SIMULATOR = "cpp"
+$env:WB_CUDA_WARMUP = "4"
+$env:WB_CUDA_PROFILE = "8"
+python train_pool.py --device cuda --workers 6 --games 384 --batch-size 32 --train-chunk 512 --depth 3 --self-rate 0.75 --output pt/gpu_probe.pt
+Remove-Item Env:WB_CUDA_PROFILE
+```
+
+出力先の隣に gpu_probe_cuda_ で始まるディレクトリができ、summary.json と Chrome形式の trace.json を保存します。トレース取得と書き出しには負荷がかかります。通常速度は同条件で計測を無効にして比較してください。
+
+- kernel_ms、gpu_memcpy_ms、gpu_memset_ms はそれぞれ全ストリームの区間の和集合です。h2d_ms と d2h_ms は転送方向別の内訳です。top_kernel_sum_ms は個別カーネルの延べ時間です。
+- busy_ms はカーネル・転送・メモリ初期化の重なりを除いた時間です。gap_ms は測定区間内にこのプロセスのGPU処理が観測されなかった時間です。他プロセスの利用や空白の原因までは判定できません。
+- host_sync_ms は観測されたCUDA同期APIの経過時間、worker_join_ms は親が逆伝播タスクの完了を待ちストリーム間依存を設定する時間、rollout_ms は対局・結果収集を含む親の経過時間です。これらはGPUの処理時間と重なることがあります。
+- GPUカーネルを記録できない場合はエラーにします。更新数がウォームアップ以下の場合は局数を増やすか WB_CUDA_WARMUP を小さくしてください。
