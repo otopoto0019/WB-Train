@@ -193,6 +193,13 @@ def make_scorer(model):
     import os
     from split_logits import context_projection
     share = os.getenv("WB_SHARE_FUSION") == "1"
+    from native_env import lib
+    prepare = getattr(lib, "wb_prepare", None)
+    if fast:
+        if not embedding.is_contiguous() or os.getenv("WB_NATIVE_PREPARE", "1") != "1":
+            prepare = None
+        table_ptr, target_ptr = embedding.data_ptr(), scratch.data_ptr()
+        capacity = scratch.numel()
     compiled = (_compiled_mlp() if fast and os.getenv("WB_SCRIPT_MLP", "1") == "1"
                 and os.getenv("WB_SPARSE_HISTORY") != "1" else None)
     empty = torch.empty(0, dtype=torch.long)
@@ -209,13 +216,19 @@ def make_scorer(model):
             return split_logits(model, contexts, moves, sizes)
         if fast and n==1140 and count<=1024 and not torch.is_grad_enabled():
             # Worker-local scratch only; never store these buffers in replay.
-            raw = moves.numpy()
-            target[:count,:108] = raw[:,:108]
-            slots = raw[:,108:].reshape(count,10,4)
-            detail = target[:count,108:].reshape(count,10,11)
-            detail[:,:,8:] = slots[:,:,1:]
-            ids = slots[:,:,0].astype(np.intp)
-            detail[:,:,:8] = table.take(ids, axis=0)
+            if (prepare and moves.is_contiguous() and moves.dtype == torch.float32
+                    and moves.device.type == "cpu" and moves.shape[1] == 148):
+                if not prepare(moves.data_ptr(), moves.numel(), table_ptr, len(table),
+                               target_ptr, capacity):
+                    raise ValueError(lib.wb_error().decode())
+            else:
+                raw = moves.numpy()
+                target[:count,:108] = raw[:,:108]
+                slots = raw[:,108:].reshape(count,10,4)
+                detail = target[:count,108:].reshape(count,10,11)
+                detail[:,:,8:] = slots[:,:,1:]
+                ids = slots[:,:,0].astype(np.intp)
+                detail[:,:,:8] = table.take(ids, axis=0)
             if compiled is not None:
                 groups = empty if len(sizes) == 1 else _repeat_index(tuple(sizes))
                 return compiled(contexts, scratch[:count], groups, common_weight, action_weight, b, tail)

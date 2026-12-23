@@ -74,6 +74,9 @@ def _load():
         fn = getattr(lib, name)
         fn.restype = result
         fn.argtypes = args
+    if hasattr(lib, "wb_prepare"):
+        lib.wb_prepare.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t,
+                                   ct.c_void_p, ct.c_size_t]
     if hasattr(lib, "wb_layout"):
         lib.wb_layout.argtypes = [ct.c_void_p, ct.POINTER(ct.c_uint8)]
         lib.wb_compact.argtypes = lib.wb_features.argtypes

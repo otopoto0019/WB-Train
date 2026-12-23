@@ -124,3 +124,5 @@ C++ ライブラリを再ビルドすると、train_pool のログなし H2 work
 再ビルド後のC++ H2学習（train_pool、train_cpu_rollout、ログなし）では階層型の素材集合を列挙しません。素材数kごとに exp(score/k) の積和を動的計画法で計算し、枚数と素材を順に抽選します。学習時も同じ分布で選択手の対数確率とエントロピーを求めます。乱数の消費順は変わります。通常方策の相手、公開API、ログ、Python参照実装は全候補に対応する従来の経路です。
 
 CPU worker の標準H2 MLPは線形層から出力までをTorchScriptでまとめて呼び出します。WB_SCRIPT_MLP=0 で従来の個別演算に戻せます。
+
+WB_NATIVE_PREPARE=0 で H2 worker の入力整形をNumPyへ戻せます。既定では再ビルドされた共有ライブラリの wb_prepare が現在の共有Embeddingを直接参照し、218列の入力バッファに書き込みます。

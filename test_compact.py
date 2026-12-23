@@ -62,3 +62,17 @@ class CompactTest(unittest.TestCase):
                 m = torch.randn(sum(sizes),148)
                 m[:,108::4] = torch.arange(10)
                 torch.testing.assert_close(scorer(c,m,sizes), _project(model,c,m,sizes,None))
+
+    def test_native_bounds(self):
+        from native_env import lib
+        if not hasattr(lib, "wb_prepare"):
+            self.skipTest("rebuild C++ library")
+        m, table = torch.zeros(1,148), torch.randn(8,8)
+        out = torch.zeros(218)
+        def run(capacity):
+            return lib.wb_prepare(m.data_ptr(),148,table.data_ptr(),8,out.data_ptr(),capacity)
+        self.assertFalse(run(217))
+        self.assertTrue(run(218))
+        for invalid in (8, -1, float("nan"), .25):
+            m[0,108] = invalid
+            self.assertFalse(run(218))

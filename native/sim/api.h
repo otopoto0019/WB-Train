@@ -24,6 +24,8 @@ typedef struct WBFrame {
 WB_API int wb_advance(WBGame *game, int action, WBFrame *frame);
 // Capacities in floats. Buffers belong to the caller and are never retained.
 // Up to nine source counts, zero padded. Compact features contain singleton materials only.
+// Gather 10 eight-wide embeddings and interleave slot details. Lengths are float counts.
+WB_API int wb_prepare(const float *moves, size_t moves_len, const float *embedding, size_t vocab, float *out, size_t capacity);
 WB_API int wb_layout(WBGame *game, uint8_t sizes[9]);
 WB_API int wb_compact(WBGame *game, float *context, size_t context_len, float *moves, size_t moves_len);
 WB_API int wb_features(WBGame *game, float *context, size_t context_len, float *moves, size_t moves_len);
