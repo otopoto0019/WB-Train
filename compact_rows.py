@@ -1,4 +1,6 @@
 """局面と候補を分けて転送し、第1層の局面計算を共有する。"""
+import os
+import zlib
 import numpy as np
 import torch
 
@@ -80,10 +82,14 @@ def receive(result, buffer, slot):
     for i, (decisions, packed, choices) in enumerate(rounds):
         if isinstance(packed, PackedRows):
             break
-        pos, cs, ms = packed
+        pos, cs, ms, *compressed = packed
         mid = pos + cs[0] * cs[1]
-        end = mid + ms[0] * ms[1]
-        rows = PackedRows(src[pos:mid].reshape(cs), src[mid:end].reshape(ms))
+        if compressed:
+            raw = src[mid:].view(np.uint8)[:compressed[0]]
+            moves = np.frombuffer(zlib.decompress(raw), dtype=np.float32).reshape(ms)
+        else:
+            moves = src[mid:mid + ms[0]*ms[1]].reshape(ms)
+        rows = PackedRows(src[pos:mid].reshape(cs), moves)
         rounds[i] = decisions, rows, choices
     return rounds, finished
 
@@ -93,6 +99,7 @@ class RoundWriter:
     def __init__(self, buffer, slot):
         self.dst = buffer[slot] if buffer is not None and slot is not None else None
         self.pos = 0
+        self.compress = os.getenv("WB_COMPRESS_FUSION", "0") == "1"
 
     def pack(self, parts, sizes):
         from rollout_workers import PackedRows
@@ -101,6 +108,20 @@ class RoundWriter:
         pos = self.pos
         mid = pos + cs[0]*cs[1]
         end = mid + ms[0]*ms[1]
+        # Compress repeated H2 slot bytes before writing the transfer slot.
+        # Automatically try this when the dense round would exhaust the slot.
+        if (self.dst is not None and ms[1] == 148 and ms[0] >= 64
+                and (self.compress or end > self.dst.numel())
+                and any(torch.any(x[:, 5] == 1) for _, x in parts)):
+            moves = torch.cat([x for _, x in parts])
+            data = zlib.compress(moves.numpy(), level=1)
+            stop = mid + (len(data)+3)//4
+            if stop < end and stop <= self.dst.numel():
+                contexts = self.dst[pos:mid].view(cs)
+                torch.stack([x for x, _ in parts], out=contexts)
+                self.dst[mid:stop].numpy().view(np.uint8)[:len(data)] = np.frombuffer(data, np.uint8)
+                self.pos = stop
+                return contexts, moves, (pos, cs, ms, len(data))
         if self.dst is not None and end <= self.dst.numel():
             contexts = self.dst[pos:mid].view(cs)
             moves = self.dst[mid:end].view(ms)
