@@ -356,14 +356,15 @@ V Game_moves(V self) {
     if (!same(self.at("winner"), V())) {
         return seq({});
     }
-    V tmp1 = seq(
-        {self.at("players").at(self.at("active")), self.at("players").at((V(1) - self.at("active")))});
-    p = tmp1.at(0);
-    q = tmp1.at(1);
+    const auto &state = static_cast<const GameState &>(self.state());
+    p = state.players.at(state.active);
+    q = state.players.at(1 - state.active);
+    const auto &acting = static_cast<const PlayerState &>(p.state());
+    const auto &opposing = static_cast<const PlayerState &>(q.state());
     out = seq({seq({"end"})});
     collect_fusions(p);
     {
-        for (V tmp11 : wb::live(enumerate(p.at("amulets")))) {
+        for (V tmp11 : wb::live(enumerate(acting.amulets))) {
             j = tmp11.at(0);
             a = tmp11.at(1);
             charge = RULES.at(a.at("id")).at(1);
@@ -374,7 +375,7 @@ V Game_moves(V self) {
                 targets = ([&]() {
                     V tmp2 = seq();
                     {
-                        for (V tmp5 : wb::live(enumerate(q.at("board")))) {
+                        for (V tmp5 : wb::live(enumerate(opposing.board))) {
                             V k = tmp5.at(0);
                             V v = tmp5.at(1);
                             if (((!v.at("hidden")) && (!v.at("aura")) &&
@@ -387,9 +388,9 @@ V Game_moves(V self) {
                     return tmp2;
                 }());
             } else if ((a.at("id") == 10002210)) {
-                targets = range(length(p.at("board")));
+                targets = range(length(acting.board));
             } else if ((seq({10602210, 10761210, 10703210})).has(a.at("id"))) {
-                targets = range(length(p.at("hand")));
+                targets = range(length(acting.hand));
             } else {
                 targets = V();
             }
@@ -415,7 +416,7 @@ V Game_moves(V self) {
     selectable = ([&]() {
         V tmp12 = seq();
         {
-            for (V tmp15 : wb::live(enumerate(q.at("board")))) {
+            for (V tmp15 : wb::live(enumerate(opposing.board))) {
                 V j = tmp15.at(0);
                 V v = tmp15.at(1);
                 if (((!v.at("hidden")) && (!v.at("aura")) &&
@@ -427,13 +428,13 @@ V Game_moves(V self) {
         return tmp12;
     }());
     {
-        for (V tmp44 : wb::live(enumerate(p.at("hand")))) {
+        for (V tmp44 : wb::live(enumerate(acting.hand))) {
             j = tmp44.at(0);
             i = tmp44.at(1);
             if (((ALTERNATE).has(i) && (p.at("pp") < mechanics_cost(i)))) {
                 form = ALTERNATE.at(i);
                 if (((p.at("pp") >= CARDS.at(form).at("cost")) &&
-                     (!(CRYSTALS).has(form) || (length((p.at("board") + p.at("amulets"))) < 5)))) {
+                     (!(CRYSTALS).has(form) || (length((acting.board + acting.amulets)) < 5)))) {
                     (out).append(seq({"alternative", j}));
                 }
                 continue;
@@ -441,8 +442,8 @@ V Game_moves(V self) {
             if (((CORES).has(i) || (mechanics_cost(i) > p.at("pp")))) {
                 continue;
             }
-            if (((p.at("crests")).has(10554112) && (CARDS.at(i).at("type") == "フォロワー"))) {
-                if ((length((p.at("board") + p.at("amulets"))) < 5)) {
+            if (((acting.crests).has(10554112) && (CARDS.at(i).at("type") == "フォロワー"))) {
+                if ((length((acting.board + acting.amulets)) < 5)) {
                     (out).append(seq({"play", j}));
                 }
                 continue;
@@ -453,7 +454,7 @@ V Game_moves(V self) {
             }
             if ((mode_ids).has(i)) {
                 if (((CARDS.at(i).at("type") == "スペル") ||
-                     (length((p.at("board") + p.at("amulets"))) < 5))) {
+                     (length((acting.board + acting.amulets)) < 5))) {
                     (out).extend(([&]() {
                         V tmp16 = seq();
                         {
@@ -486,7 +487,7 @@ V Game_moves(V self) {
                 (out).extend(([&]() {
                     V tmp22 = seq();
                     {
-                        for (V k : wb::live(range(length(p.at("hand"))))) {
+                        for (V k : wb::live(range(length(acting.hand)))) {
                             if ((k != j)) {
                                 tmp22.append(seq({"play", j, k}));
                             }
@@ -500,7 +501,7 @@ V Game_moves(V self) {
                 targets = ([&]() {
                     V tmp25 = seq();
                     {
-                        for (V tmp28 : wb::live(enumerate(p.at("board")))) {
+                        for (V tmp28 : wb::live(enumerate(acting.board))) {
                             V k = tmp28.at(0);
                             V u = tmp28.at(1);
                             if (((i != 10632310) || (absolute(u.at("id")) == 10631110))) {
@@ -514,8 +515,8 @@ V Game_moves(V self) {
                     (targets).extend(([&]() {
                         V tmp29 = seq();
                         {
-                            for (V k : wb::live(range(length(p.at("amulets"))))) {
-                                tmp29.append((length(p.at("board")) + k));
+                            for (V k : wb::live(range(length(acting.amulets)))) {
+                                tmp29.append((length(acting.board) + k));
                             }
                         }
                         return tmp29;
@@ -539,7 +540,7 @@ V Game_moves(V self) {
             }
             if (((ENEMY_TARGET).has(i) || ((i == 10012110) && (p.at("combo") >= 2)))) {
                 if (((CARDS.at(i).at("type") != "スペル") &&
-                     (length((p.at("board") + p.at("amulets"))) >= 5))) {
+                     (length((acting.board + acting.amulets)) >= 5))) {
                     continue;
                 }
                 targets = as_list(selectable);
@@ -547,11 +548,11 @@ V Game_moves(V self) {
                     (targets).extend(([&]() {
                         V tmp35 = seq();
                         {
-                            for (V tmp38 : wb::live(enumerate(q.at("amulets")))) {
+                            for (V tmp38 : wb::live(enumerate(opposing.amulets))) {
                                 V k = tmp38.at(0);
                                 V a = tmp38.at(1);
                                 if (amulets_enemy_selectable(a)) {
-                                    tmp35.append((length(q.at("board")) + k));
+                                    tmp35.append((length(opposing.board) + k));
                                 }
                             }
                         }
@@ -573,7 +574,7 @@ V Game_moves(V self) {
                                                       : V(seq({})));
                                       }));
             } else if (((CARDS.at(i).at("type") == "スペル") ||
-                        ((length(p.at("board")) + length(p.at("amulets"))) < 5))) {
+                        ((length(acting.board) + length(acting.amulets)) < 5))) {
                 (out).append(seq({"play", j}));
             }
         }
@@ -582,7 +583,7 @@ V Game_moves(V self) {
     visible = ([&]() {
         V tmp45 = seq();
         {
-            for (V tmp48 : wb::live(enumerate(q.at("board")))) {
+            for (V tmp48 : wb::live(enumerate(opposing.board))) {
                 V j = tmp48.at(0);
                 V v = tmp48.at(1);
                 if (((!v.at("hidden")) && (!v.at("intimidate")) &&
@@ -596,7 +597,7 @@ V Game_moves(V self) {
     guards = ([&]() {
         V tmp49 = seq();
         {
-            for (V tmp52 : wb::live(enumerate(q.at("board")))) {
+            for (V tmp52 : wb::live(enumerate(opposing.board))) {
                 V j = tmp52.at(0);
                 V u = tmp52.at(1);
                 if (((visible).has(j) &&
@@ -610,7 +611,7 @@ V Game_moves(V self) {
         return tmp49;
     }());
     {
-        for (V tmp58 : wb::live(enumerate(p.at("board")))) {
+        for (V tmp58 : wb::live(enumerate(acting.board))) {
             j = tmp58.at(0);
             u = tmp58.at(1);
             if (((!p.at("evolved")) && (!u.at("evo")))) {
@@ -1116,10 +1117,9 @@ V Game_apply_legal(V self, V m) {
         enhanced_cost, form, i, idx, j, k, live, matching_cost, matching_one, op, other, own, p, paid, q,
         returned, selected_enemy, super_evo, suppressed, target, targets, token, tokens, trigger_march,
         u, unit, v, unused, value, was_enhanced;
-    V tmp1 = seq(
-        {self.at("players").at(self.at("active")), self.at("players").at((V(1) - self.at("active")))});
-    p = tmp1.at(0);
-    q = tmp1.at(1);
+    const auto &state = static_cast<const GameState &>(self.state());
+    p = state.players.at(state.active);
+    q = state.players.at(1 - state.active);
     op = m.at(0);
     if ((op == "fuse")) {
         fusion_apply(self, p, q, m.at(1), m.slice(2));
