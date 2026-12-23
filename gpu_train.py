@@ -23,11 +23,11 @@ from train_policy import input_parts
 from split_logits import split_logits
 
 
-def group_metadata(scores, sizes):
+def group_metadata(scores, sizes, count=None):
     lengths = torch.as_tensor(sizes, device=scores.device, dtype=torch.long)
     offsets = lengths.cumsum(0) - lengths
     groups = torch.repeat_interleave(torch.arange(len(sizes), device=scores.device),
-                                     lengths, output_size=scores.shape[0])
+                                     lengths, output_size=scores.shape[0] if count is None else count)
     return offsets, lengths, groups
 
 
@@ -348,7 +348,9 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
     if isinstance(rows[0], compact_rows.CompactRow):
         sizes = [len(r) for r in rows]
         compact = getattr(model, "hierarchical", False) and any(r.layout for r in rows)
-        contexts, moves = compact_rows.tensors(rows, device, compact=compact)
+        share = (not compact and os.getenv("WB_SHARE_FUSION") == "1"
+                 and any(r.layout for r in rows) and model.card_embedding.embedding_dim == 8)
+        contexts, moves = compact_rows.tensors(rows, device, compact=compact or share)
         if compact:
             from split_logits import _project
             from fusion_policy import CompactDistribution
@@ -356,9 +358,14 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
                 logits = _project(model, contexts, moves, [len(r.moves) for r in rows], None)
             dist = CompactDistribution(logits.float(), rows, choices)
         else:
-            metadata = group_metadata(moves, sizes)
+            metadata = group_metadata(moves, sizes, sum(sizes))
             with training_precision(device):
-                logits = split_logits(model, contexts, moves, sizes, groups=metadata[2]).float()
+                if share:
+                    from split_logits import _project
+                    logits = _project(model, contexts, moves, sizes, metadata[2],
+                                      [r.layout for r in rows]).float()
+                else:
+                    logits = split_logits(model, contexts, moves, sizes, groups=metadata[2]).float()
             dist = TrainingScores(logits, sizes, metadata)
     else:
         dist = distribution(model, rows, device)

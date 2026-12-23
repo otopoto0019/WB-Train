@@ -76,3 +76,30 @@ class CompactTest(unittest.TestCase):
         for invalid in (8, -1, float("nan"), .25):
             m[0,108] = invalid
             self.assertFalse(run(218))
+
+    def test_project_material_deltas(self):
+        model = EmbeddingPolicy(1288)
+        with torch.no_grad():
+            model.card_embedding.weight[0].fill_(.12)
+        layouts = [(8, 3), (), (2,)]
+        raw, full = [], []
+        for layout in layouts:
+            m = np.zeros((sum(layout)+2,148),np.float32)
+            j = 1
+            for source,n in enumerate(layout):
+                for material in range(n):
+                    m[j,5] = 1
+                    m[j,10:14] = np.log1p([1,source,1,material])
+                    m[j,36:44] = material
+                    m[j,112:116] = material+1
+                    j += 1
+            raw.append(m)
+            full.append(expand(m,layout))
+        c = torch.randn(3,1140)
+        sizes = list(map(len,full))
+        ref = _project(model,c,torch.tensor(np.concatenate(full)),sizes,None)
+        y = _project(model,c,torch.tensor(np.concatenate(raw)),sizes,None,layouts)
+        torch.testing.assert_close(y,ref,rtol=1e-4,atol=2e-6)
+        grads = [torch.autograd.grad(z.mean(),tuple(model.parameters())) for z in (ref,y)]
+        for a,b in zip(*grads):
+            torch.testing.assert_close(a,b,rtol=1e-4,atol=2e-6)

@@ -147,7 +147,9 @@ def play(first, assignments, args, logging, slot=None):
                 contexts = torch.stack([v[0] for v in parts])
                 moves = torch.cat([v[1] for v in parts])
             compact = any(layouts) and getattr(model, "hierarchical", False)
-            if any(layouts) and not compact:
+            share = (any(layouts) and not compact and os.getenv("WB_SHARE_FUSION") == "1"
+                     and model.card_embedding.embedding_dim == 8)
+            if any(layouts) and not compact and not share:
                 from fusion_rows import expand
                 moves = torch.cat([torch.from_numpy(expand(m.numpy(), layout))
                                    for (_, m), layout in zip(parts, layouts)])
@@ -159,8 +161,12 @@ def play(first, assignments, args, logging, slot=None):
                           else _project(model, contexts, moves, stored, None))
                 choices = select(logits, stored, layouts, key and args.opponent_action == "argmax")
             else:
-                logits = (scorer(contexts,moves,sizes) if scorer is not None
-                          else scores(model, contexts, moves, sizes))
+                if share:
+                    from split_logits import _project
+                    logits = _project(model, contexts, moves, sizes, None, layouts)
+                else:
+                    logits = (scorer(contexts,moves,sizes) if scorer is not None
+                              else scores(model, contexts, moves, sizes))
                 if key and args.opponent_action == "argmax":
                     choices = cr.greedy(logits, sizes)
                 else:

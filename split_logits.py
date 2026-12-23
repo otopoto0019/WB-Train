@@ -14,13 +14,10 @@ def split_logits(model, contexts, moves, sizes, groups=None):
     return _project(model, contexts, moves, sizes, groups)
 
 
-def _project(model, contexts, moves, sizes, groups):
+def _project(model, contexts, moves, sizes, groups, layouts=None):
     n = contexts.shape[1]
     actions = moves
-    reuse = (os.getenv("WB_SHARE_FUSION") == "1" and hasattr(model, "card_embedding")
-             and n == 1140 and moves.size(1) == 148 and len(moves) >= 128
-             and not moves.requires_grad and model.card_embedding.embedding_dim == 8)
-    if hasattr(model, "card_embedding") and not reuse:
+    if hasattr(model, "card_embedding"):
         slots = moves[:, -40:].reshape(-1, 10, 4)
         emb = model.card_embedding(slots[:, :, 0].long())
         details = torch.cat((emb, slots[:, :, 1:]), dim=2).flatten(1)
@@ -28,10 +25,12 @@ def _project(model, contexts, moves, sizes, groups):
     first = model.net[0]
     common = context_projection(contexts, first.weight[:, :n], first.bias)
     weight = first.weight[:, n:]
-    individual = fusion_projection(model, moves, weight) if reuse else F.linear(actions, weight)
+    individual = F.linear(actions, weight)
+    if layouts is not None:
+        individual = fusion_projection(actions, individual, weight, sizes, layouts)
     if groups is None:
         repeats = torch.as_tensor(sizes, device=moves.device, dtype=torch.long)
-        shared = torch.repeat_interleave(common, repeats, dim=0, output_size=moves.shape[0])
+        shared = torch.repeat_interleave(common, repeats, dim=0, output_size=individual.shape[0])
     else:
         shared = common.index_select(0, groups)
     x = shared + individual
@@ -41,25 +40,26 @@ def _project(model, contexts, moves, sizes, groups):
 
 
 
-def fusion_projection(model, moves, weight):
-    """Share each distinct material projection per slot. H2 inputs are constants."""
-    fuse = moves[:, 5] == 1
-    normal = moves[~fuse]
-    fused = moves[fuse]
-    slots = normal[:, 108:].reshape(-1, 10, 4)
-    details = torch.cat((model.card_embedding(slots[:, :, 0].long()), slots[:, :, 1:]), 2)
-    result = moves.new_empty((len(moves), len(weight)))
-    result[~fuse] = F.linear(torch.cat((normal[:, :108], details.flatten(1)), 1), weight).to(result.dtype)
-    projected = F.linear(fused[:, :28], weight[:, :28])
-    for j in range(10):
-        a, b, w = 28 + j*8, 108 + j*4, 108 + j*11
-        raw = torch.cat((fused[:, a:a+8], fused[:, b:b+4]), 1)
-        keys, inverse = torch.unique(raw, dim=0, return_inverse=True)
-        values = torch.cat((keys[:, :8], model.card_embedding(keys[:, 8].long()), keys[:, 9:]), 1)
-        weights = torch.cat((weight[:, a:a+8], weight[:, w:w+11]), 1)
-        projected = projected + F.linear(values, weights)[inverse]
-    result[fuse] = projected.to(result.dtype)
-    return result
+def fusion_projection(actions, singles, weight, sizes, layouts):
+    """Reuse singleton projections and add each subsequent material in its slot."""
+    from fusion_rows import projection_plan
+    stored = [size - sum((1 << n)-1-n for n in layout)
+              for size, layout in zip(sizes, layouts)]
+    base, materials, lookup, dest = [
+        torch.as_tensor(a, device=actions.device) for a in projection_plan(stored, layouts)]
+    out = singles.index_select(0, base)
+    if not lookup.numel():
+        return out
+    rows = actions.index_select(0, materials)
+    # Each singleton has empty slot 2. Subtract its padding, including
+    # embedding[0], so nonzero padding weights also remain valid.
+    delta = torch.cat([rows[:, start+width:start+2*width] - rows[:, start+2*width:start+3*width]
+                       for start, width in ((10,2), (28,8), (108,11))], 1)
+    h = weight.size(0)
+    columns = torch.cat([weight[:, start+2*width:start+9*width].reshape(h, 7, width)
+                         for start, width in ((10,2), (28,8), (108,11))], 2)
+    projected = F.linear(delta, columns.transpose(0,1).reshape(7*h, -1)).reshape(-1, h)
+    return out.index_add(0, dest, projected.index_select(0, lookup))
 
 
 def context_projection(contexts, weight, bias):

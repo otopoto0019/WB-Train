@@ -32,3 +32,36 @@ def expand(moves, layout):
         src += n
     result[dst:] = moves[src:]
     return result
+
+
+@lru_cache(8)
+def projection_indices(n):
+    """First material supplies the base row. Remaining slots use cached deltas."""
+    anchors, offsets, targets = [], [], []
+    start = 0
+    for indices in subsets(n):
+        anchors.extend(indices[0])
+        for j, values in enumerate(indices[1:]):
+            offsets.extend(values*7+j)
+            targets.extend(range(start, start+len(values)))
+        start += len(indices[0])
+    return tuple(np.asarray(v, dtype=np.int64) for v in (anchors, offsets, targets))
+
+
+def projection_plan(sizes, layouts):
+    base, materials, lookup, dest = [], [], [], []
+    src = 0
+    for size, layout in zip(sizes, layouts):
+        end = src+size
+        base.append(src)
+        src += 1
+        for n in layout:
+            anchors, offsets, targets = projection_indices(n)
+            lookup.extend(offsets+7*len(materials))
+            dest.extend(targets+len(base))
+            materials.extend(range(src, src+n))
+            base.extend(anchors+src)
+            src += n
+        base.extend(range(src,end))
+        src = end
+    return [np.asarray(x, dtype=np.int64) for x in (base, materials, lookup, dest)]

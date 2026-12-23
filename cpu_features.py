@@ -192,7 +192,6 @@ def make_scorer(model):
 
     import os
     from split_logits import context_projection
-    share = os.getenv("WB_SHARE_FUSION") == "1"
     from native_env import lib
     prepare = getattr(lib, "wb_prepare", None)
     if fast:
@@ -211,9 +210,6 @@ def make_scorer(model):
             return split_logits(model, contexts, moves, sizes)
         n = contexts.shape[1]
         count = moves.size(0)
-        if share and not hierarchical and fast and count >= 128 and moves[:, 5].any():
-            from split_logits import split_logits
-            return split_logits(model, contexts, moves, sizes)
         if fast and n==1140 and count<=1024 and not torch.is_grad_enabled():
             # Worker-local scratch only; never store these buffers in replay.
             if (prepare and moves.is_contiguous() and moves.dtype == torch.float32
