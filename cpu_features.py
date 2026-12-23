@@ -152,6 +152,9 @@ def _repeat_index(sizes):
 def make_scorer(model):
     """Only used inside workers. Keep references to shared weights, never copies."""
     from torch.nn import functional as F
+    if getattr(model, "hierarchical", False):
+        from split_logits import split_logits
+        return lambda contexts, moves, sizes: split_logits(model, contexts, moves, sizes)
     layers = tuple(model.net)
     if not all(isinstance(m, torch.nn.Linear if i%2==0 else torch.nn.ReLU)
                for i,m in enumerate(layers)) or len(layers)%2!=1:

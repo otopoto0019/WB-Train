@@ -141,7 +141,10 @@ def distribution(model, rows, device):
     if isinstance(rows[0], compact_rows.CompactRow):
         logits = split_logits(model, *compact_rows.tensors(rows, device), sizes)
     else:
-        logits = model(torch.cat(rows).to(device))
+        if getattr(model, "hierarchical", False):
+            logits = torch.cat([model(row.to(device)) for row in rows])
+        else:
+            logits = model(torch.cat(rows).to(device))
     if torch.is_grad_enabled():
         return TrainingScores(logits, sizes)
     padded = pad_sequence(logits.split(sizes), batch_first=True, padding_value=-math.inf)

@@ -48,6 +48,7 @@ def load_model(path):
         )
 
     model.load_state_dict(state, strict=True)
+    model.hierarchical = data.get("hierarchical_fusion", False)
 
     print(
         f"{path}: Linear入力={linear_width}, "

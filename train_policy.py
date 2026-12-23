@@ -199,7 +199,53 @@ class EmbeddingPolicy(Policy):
             padding_idx=0,
         )
 
+    hierarchical = False
+
+    def hierarchical_scores(self, moves, groups, count, predict):
+        """Score single materials, then marginalize into original legal order.
+
+        A source gets the mean singleton score. Its probability is split
+        among valid nonempty subsets by their mean material scores.
+        """
+        fuse = moves[:, 5] == 1
+        if moves.device.type == "cpu" and not fuse.any():
+            return predict(slice(None))
+        single = fuse & (moves[:, 14] == 0)
+        keep = ~fuse | single
+        base = predict(keep).float()
+        scores = base.new_zeros(len(moves)).masked_scatter(keep, base)
+        # Arguments are (tag, log1p(hand index)) pairs. Each source has
+        # every legal singleton exactly once, even for duplicate card IDs.
+        args = moves[fuse, 10:28].reshape(-1, 9, 2)
+        ids = args[:, :, 1].expm1().round().long()
+        source = groups[fuse] * 9 + ids[:, 0]
+        one = single[fuse]
+        table = base.new_zeros(count * 9, 9)
+        table[source[one], ids[one, 1]] = scores[single]
+        counts = torch.zeros(count * 9, device=moves.device, dtype=torch.long)
+        counts.scatter_add_(0, source[one], torch.ones_like(source[one]))
+        active = (counts > 0).view(count, 9).sum(1).clamp_min(1)
+        source_score = table.sum(1) / counts.clamp_min(1)
+        valid = args[:, 1:, 0] != 0
+        subset = (table[source[:, None], ids[:, 1:]] * valid).sum(1) / valid.sum(1).clamp_min(1)
+        peak = base.new_full((count * 9,), -torch.inf)
+        peak.scatter_reduce_(0, source, subset.detach(), reduce="amax")
+        shifted = subset - peak[source]
+        total = base.new_zeros(count * 9).scatter_add_(0, source, shifted.exp())
+        conditional = shifted - total[source].log()
+        # Log-mean-exp across sources avoids a larger fusion mass just
+        # because there are more fusion cards in hand.
+        joint = source_score[source] - active[groups[fuse]].float().log() + conditional
+        return scores.masked_scatter(fuse, joint)
+
     def forward(self, rows):
+        if self.hierarchical:
+            groups = torch.zeros(len(rows), device=rows.device, dtype=torch.long)
+            return self.hierarchical_scores(rows[:, -148:], groups, 1,
+                                            lambda keep: self.dense_scores(rows[keep]))
+        return self.dense_scores(rows)
+
+    def dense_scores(self, rows):
         # 最後の40要素を [候補数, 10枠, 4項目] に戻す。
         slots = rows[:, -40:].reshape(-1, 10, 4)
 
@@ -285,6 +331,7 @@ def save_policy(model, width, path):
     checkpoint = {
         "input_schema_sha256": schema()["sha256"],
         "width": width,
+        "hierarchical_fusion": getattr(model, "hierarchical", False),
         "state_dict": policy_state,
     }
 
@@ -396,6 +443,7 @@ def main():
     from play_log import LoggedEnv
 
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--hierarchical-fusion", action="store_true")
     parser.add_argument("--games", type=int, default=100)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--lr", type=float, default=0.0003)
@@ -516,6 +564,10 @@ def main():
         expand_candidate_weights(state, model, EXTRA_WIDTH[args.candidate_features])
         model.load_state_dict(state, strict=True)
 
+    if args.hierarchical_fusion or (args.load and checkpoint.get("hierarchical_fusion", False)):
+        if not args.card_embedding or width != 1288:
+            parser.error("hierarchical fusion requires H2 with card embedding")
+        model.hierarchical = True
     model.to(args.device)
     optim_options = {}
     if args.device == "cuda":

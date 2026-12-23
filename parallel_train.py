@@ -125,7 +125,10 @@ def batched_games(task):
                 results[index] = winner
                 del active[index]
         if rows:
-            flat = policy(torch.cat(list(rows.values())))
+            if getattr(policy, "hierarchical", False):
+                flat = torch.cat([policy(row) for row in rows.values()])
+            else:
+                flat = policy(torch.cat(list(rows.values())))
             scores = dict(zip(rows, flat.split([len(r) for r in rows.values()])))
 
     row = gradients[slot]

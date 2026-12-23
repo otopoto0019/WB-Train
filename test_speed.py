@@ -54,3 +54,64 @@ class SpeedTests(unittest.TestCase):
         torch.testing.assert_close(y, ref)
         for a, b in zip(*(torch.autograd.grad(v.sum(), tuple(layer.parameters())) for v in (y, ref))):
             torch.testing.assert_close(a, b)
+
+    def test_hierarchical(self):
+        import torch
+        import math
+        from train_policy import EmbeddingPolicy
+        from split_logits import split_logits
+        model = EmbeddingPolicy(1288)
+        model.hierarchical = True
+        x = torch.randn(2, 1140)
+        m = torch.zeros(6, 148)
+        for i, slots in enumerate(((0, 1), (0, 2), (0, 1, 2), (1, 0)), 1):
+            m[i, 5] = 1
+            for j, slot in enumerate(slots):
+                m[i, 10+2*j] = math.log(2)
+                m[i, 11+2*j] = math.log1p(slot)
+        logits = split_logits(model, x, m, [5, 1])
+        torch.testing.assert_close(logits[:5], model(torch.cat((x[:1].expand(5,-1), m[:5]), 1)))
+        logits.sum().backward()
+        self.assertTrue(all(torch.isfinite(p.grad).all() for p in model.parameters()))
+        with torch.no_grad():
+            for p in model.parameters():
+                p.zero_()
+            prob = split_logits(model, x, m, [5, 1])[:5].softmax(0)
+            torch.testing.assert_close(prob, torch.tensor([.5, 1/12, 1/12, 1/12, .25]))
+
+    def test_hierarchical_checkpoint(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import torch
+        from train_policy import EmbeddingPolicy, save_policy
+        from compare import load_model
+        model = EmbeddingPolicy(1288)
+        model.hierarchical = True
+        rows = torch.zeros(2, 1288)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "hier.pt"
+            save_policy(model, 1288, path)
+            restored = load_model(path)
+            self.assertTrue(restored.hierarchical)
+            torch.testing.assert_close(model(rows), restored(rows))
+
+    def test_full_hand_hierarchy(self):
+        import math
+        import torch
+        from train_policy import EmbeddingPolicy
+        from split_logits import split_logits
+        rows = torch.zeros(256, 148)
+        rows[1:, 5] = 1
+        for mask in range(1, 256):
+            slots = [8] + [i for i in range(8) if mask & (1 << i)]
+            for j, slot in enumerate(slots):
+                rows[mask, 10+2*j] = math.log(2)
+                rows[mask, 11+2*j] = math.log1p(slot)
+        model = EmbeddingPolicy(1288)
+        model.hierarchical = True
+        seen = []
+        model.net[2].register_forward_pre_hook(lambda _, args: seen.append(len(args[0])))
+        logits = split_logits(model, torch.zeros(1, 1140), rows, [256])
+        self.assertEqual(seen, [9])  # End turn plus eight singleton materials
+        self.assertEqual(len(logits), 256)
+        self.assertTrue(torch.isfinite(logits).all())

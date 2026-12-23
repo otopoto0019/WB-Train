@@ -4,6 +4,17 @@ import torch.nn.functional as F
 
 def split_logits(model, contexts, moves, sizes, groups=None):
     """既存の第1層の重みを列方向に分割する。バイアスは1回、ReLUは加算後。"""
+    if getattr(model, "hierarchical", False):
+        if groups is None:
+            groups = torch.repeat_interleave(torch.arange(len(sizes), device=moves.device),
+                                             torch.as_tensor(sizes, device=moves.device),
+                                             output_size=len(moves))
+        return model.hierarchical_scores(moves, groups, len(sizes), lambda keep:
+            _project(model, contexts, moves[keep], sizes, groups[keep]))
+    return _project(model, contexts, moves, sizes, groups)
+
+
+def _project(model, contexts, moves, sizes, groups):
     n = contexts.shape[1]
     actions = moves
     reuse = (os.getenv("WB_SHARE_FUSION") == "1" and hasattr(model, "card_embedding")
