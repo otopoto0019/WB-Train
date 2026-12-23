@@ -116,7 +116,10 @@ def permanent_act(g,p,q,a,targets):
     if a.id==10602210 and targets and q.deck:p.hand[targets[0]]=g.rng.choice(q.deck)
     if a.id==10002210 and targets:p.board[targets[0]].rush=True
     if a.id==10562210:
-        count=sum(u.granted_ward or (not u.lost_ward and '【守護】' in CARDS[u.id]['abilities'].splitlines()) for u in p.board)
+        count = 0
+        for u in p.board:
+            if u.granted_ward or (not u.lost_ward and '【守護】' in CARDS[u.id]['abilities'].splitlines()):
+                count += 1
         for _ in range(count):
             if g.winner is None:g.draw(p)
     if a.id==10762210:

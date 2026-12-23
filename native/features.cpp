@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <vector>
+#include <unordered_map>
 namespace py = pybind11;
 
 static float scale(double x) {
@@ -25,6 +26,9 @@ struct Encoder {
     py::tuple resources = api.attr("RESOURCES"), fields = api.attr("UNIT_FIELDS");
     py::tuple ops = api.attr("OPS"), zones = api.attr("ZONES"), forms = api.attr("PLAY_FORMS");
     py::object drain = worker.attr("NATIVE_DRAIN"), routes = worker.attr("_target_slots");
+    // Only exact int cards have immutable cost and no per-instance modifiers.
+    struct PlainCard { int price; Slot slot; };
+    mutable std::unordered_map<int, PlainCard> plain;
     int token(int id) const { return id ? num(vocab[py::int_(std::abs(id))]) : 0; }
 
     Slot slot(py::handle obj, int id, bool attack, int price=-1, int turn=0) const {
@@ -33,9 +37,13 @@ struct Encoder {
         s.detail[1]=scale(std::max(price,0));
         s.detail[2]=scale(get(obj,"atk"));
         s.detail[3]=scale(get(obj,"hp"));
-        s.extra[0]=scale(get(obj,"boosts"));
-        s.extra[1]=scale(get(obj,"fused") || PyObject_IsTrue(py::getattr(obj,"materials",py::none()).ptr()));
-        s.extra[2]=scale(get(obj,"fusion_turn",-1)==turn || get(obj,"fused_this_turn"));
+        if (price>=0) {
+            s.extra[0]=scale(get(obj,"boosts"));
+            s.extra[1]=scale(get(obj,"fused") || PyObject_IsTrue(py::getattr(obj,"materials",py::none()).ptr()));
+            s.extra[2]=scale(get(obj,"fusion_turn",-1)==turn || get(obj,"fused_this_turn"));
+        } else {
+            s.extra[1]=scale(get(obj,"fused"));
+        }
         s.extra[3]=scale(1);
         s.extra[4]=scale(attack);
         s.extra[5]=scale(get(obj,"drain") || drain.contains(py::int_(id)));
@@ -99,6 +107,18 @@ struct Encoder {
         table[6].emplace_back();
         if (hand.size()>9) throw py::value_error("hand exceeds H2 limit");
         for (auto c:hand) {
+            if (PyLong_CheckExact(c.ptr())) {
+                int id=num(c);
+                auto it=plain.find(id);
+                if (it==plain.end()) {
+                    int price=num(worker.attr("cost")(c));
+                    it=plain.emplace(id,PlainCard{price,slot(c,id,false,price,turn)}).first;
+                }
+                add(it->second.slot.detail[0]); add(it->second.price);
+                out+=5;
+                table[0].push_back(it->second.slot);
+                continue;
+            }
             int price=num(worker.attr("cost")(c));
             add(token(num(c))); add(price); add(get(c,"boosts"));
             add(get(c,"attack_bonus")); add(get(c,"health_bonus"));
@@ -148,7 +168,10 @@ struct Encoder {
                 src=slot(hand[j],form,false,num(cards[py::int_(form)]["cost"]),turn);
             }
             src.put(row,0);
-            if (a.size()>2) {
+            if (op==7) {
+                int target=num(a[2]);
+                (target<0 ? table[5][0] : table[2].at(target)).put(row,1);
+            } else if (a.size()>2) {
                 int id=zone==0?num(hand[j]):get(p.attr(zone==1?"board":"amulets")[py::int_(j)],"id");
                 int n=1;
                 for (auto ref:routes(a,id,table[1].size(),table[2].size())) {

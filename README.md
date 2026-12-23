@@ -36,15 +36,22 @@ python train_pool.py --device cuda --workers 6 --games 500000 --batch-size 32 --
 
 --load は方策と保存済みの価値重みを復元し、Adamを新規作成します。深さ、入力形式などを保存時に合わせてください。単一モデルのCPU対戦・GPU更新には train_cpu_rollout.py --device cuda を使用できます。入力監査の出力は維持し、Advisor画面との照合用CLIは除外しました。既存の学習CLI引数の変更はありません。
 
-## H2 特徴量の C++ 拡張
+## シミュレーターと H2 特徴量の C++ 拡張
 
 学習環境で次を実行します。Windows x64 は Zig、Linux は C++17 コンパイラを使います。
 
 ```powershell
 python -m pip install -r requirements-native.txt
 python build_native.py
-python -m unittest test_features test_model
+python -m unittest -v
 ```
+
+build_native.py は battle、rl_api、catalog、mechanics、amulets、card_modes と engine 配下の全効果モジュールを Cython で C++ に変換し、同名の CPython 拡張として配置します。攻撃・進化候補の列挙と戦闘ダメージ解決には native/combat.cpp を使います。状態は Python オブジェクトで保持し、実行には CPython が必要です。
+
+- 学習プロセスを停止してからビルドしてください。ビルド後は拡張が .py より優先されるので、ルール変更後や更新を取得した後は再ビルドしてください。
+- 特徴量だけビルドする場合は python build_native.py --features-only を使います。すでに配置したシミュレーター拡張は残ります。
+- 現在の Python 用の拡張を削除してソース版に戻すには python build_native.py --clean を実行します。
+- test_simulator は拡張の読み込みと、別プロセスで実行した Python 版との対局履歴の一致を検証します。未ビルド時は拡張専用テストをスキップします。
 
 幅1288、Embeddingあり、ログなしの WorkerEnv では拡張を自動選択します。
 WB_FEATURES=cpp で未ビルドをエラーに、python で従来版に固定できます。
