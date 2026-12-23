@@ -2,6 +2,7 @@
 import central_inference as central
 import copy
 import math
+import os
 import random
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
@@ -164,6 +165,19 @@ def play(first, assignments, args, logging, slot=None):
     return rounds, finished
 
 
+def group_matches(matches, jobs):
+    """Balance fixed seats per job and keep the same opponent/seat together."""
+    fixed = sorted(pair for pair in matches if pair[0] >= 0)
+    total = len(matches)
+    result = []
+    for i in range(jobs):
+        start, stop = total*i//jobs, total*(i+1)//jobs
+        group = fixed[len(fixed)*start//total:len(fixed)*stop//total]
+        result.extend(group)
+        result.extend([(-1, -1)] * (stop-start-len(group)))
+    return result
+
+
 @torch.no_grad()
 def collect(args, model, start, count, pools, stream, summary, *, pipeline=None):
     pool, policy, plan, results = pools
@@ -172,6 +186,8 @@ def collect(args, model, start, count, pools, stream, summary, *, pipeline=None)
     if hasattr(policy, "card_embedding"):
         policy.card_embedding.load_state_dict(model.card_embedding.state_dict())
     matches = list(islice(plan, count))
+    if os.getenv("WB_GROUP_MATCHES", "1") == "1":
+        matches = group_matches(matches, cr.job_count(args, count))
     history, finished = cr.collect_jobs(
         pool, play, start, count, args, stream is not None, matches, pipeline=pipeline,
     )
