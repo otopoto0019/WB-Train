@@ -4,7 +4,6 @@ import argparse
 import copy
 import math
 from concurrent.futures import ProcessPoolExecutor
-from itertools import zip_longest
 from multiprocessing import get_context, freeze_support
 
 import torch
@@ -67,26 +66,17 @@ def play(first, stop, args, logging, slot=None):
 
 
 @torch.no_grad()
-def collect(args, model, start, count, pools, stream, summary):
+def collect(args, model, start, count, pools, stream, summary, *, pipeline=None):
     pool, policy = pools
     # 前バッチは全ワーカーが完了済み。共有重みを次の対局前にだけ更新する。
     policy.net.load_state_dict(model.net.state_dict())
     if hasattr(policy, "card_embedding"):
         policy.card_embedding.load_state_dict(model.card_embedding.state_dict())
 
-    batches, results = cr.collect_jobs(pool, play, start, count, args, stream is not None)
-
-    # 元のGPU学習と同じ順序（選択回、ワーカー、対局番号）で履歴を返す。
-    history, rewards = [], []
-    for group in zip_longest(*batches):
-        for part in group:
-            if part is None:
-                continue
-            decisions, packed, choices = part
-            rows = compact_rows.views(packed, [d[2] for d in decisions])
-            for row, (number, seat, _), k in zip(rows, decisions, choices):
-                history.append((row, number - start, seat, k))
-
+    history, results = cr.collect_jobs(
+        pool, play, start, count, args, stream is not None, pipeline=pipeline,
+    )
+    rewards = []
     for number in range(start, start + count):
         reward, log, stats = results[number]
         rewards.append(reward)

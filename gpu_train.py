@@ -4,7 +4,7 @@ import gc
 import time
 import math
 import os
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import ExitStack
 from io import StringIO
 from itertools import accumulate
@@ -157,7 +157,7 @@ def distribution(model, rows, device):
 def train_gpu(args, model, optimizer, summary, stream, clip_stats):
     with ExitStack() as stack:
         pools = []
-        if args.workers > 1:
+        if args.workers > 1 or _overlap_enabled(args, model):
             for _ in range(min(args.workers, args.batch_size, args.games)):
                 pool = ProcessPoolExecutor(1, mp_context=get_context("spawn"),
                                            initializer=torch.set_num_threads, initargs=(1,))
@@ -165,7 +165,7 @@ def train_gpu(args, model, optimizer, summary, stream, clip_stats):
         _train(args, model, optimizer, summary, stream, clip_stats, pools)
 
 
-def parallel_rollout(args, model, start, count, pools, stream, summary):
+def parallel_rollout(args, model, start, count, pools, stream, summary, *, pipeline=None):
     workers = min(count, len(pools))
     embedding = hasattr(model, "card_embedding")
     width = model.input_width if embedding else model.net[0].in_features
@@ -178,11 +178,12 @@ def parallel_rollout(args, model, start, count, pools, stream, summary):
                                      args, width, embedding, bool(stream))
     history, results = [], {}
     while pending:
-        rows, metadata = [], []
+        rows, metadata, ended = [], [], []
         for w, future in pending.items():
             decisions, matrix, finished = future.result()
             for number, rewards, log, stats in finished:
                 results[number] = (rewards, log, stats)
+                ended.append((number - start, rewards))
             if decisions:
                 rows.extend(matrix.unpack([d[2] for d in decisions]))
                 metadata.extend((w, number, seat) for number, seat, size in decisions)
@@ -201,6 +202,8 @@ def parallel_rollout(args, model, start, count, pools, stream, summary):
                 commands.setdefault(w, {})[number] = choice
             pending = {w: pools[w].submit(rollout_workers.advance, moves)
                        for w, moves in commands.items()}
+        if pipeline is not None:
+            pipeline.consume(history, ended)
     rewards = []
     for number in range(start, start + count):
         reward, log, stats = results[number]
@@ -420,7 +423,92 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
     return entropy_count, sum(dist.sizes)
 
 
+def _overlap_enabled(args, model):
+    mode = _setting("WB_OVERLAP", 1)
+    if mode not in (0, 1):
+        raise ValueError("WB_OVERLAP は 0 または 1 を指定してください")
+    return bool(mode and next(model.parameters()).is_cuda and min(args.games, args.batch_size) > 1)
+
+
+class _BatchBackward:
+    """One writer for gradients. Only complete games cross the thread boundary."""
+
+    def __init__(self, executor, cuda_stream, model, count, limit, max_rows, coef, entropy_sum):
+        self.executor = executor
+        self.stream = cuda_stream
+        self.model = model
+        self.count = count
+        self.limit = limit
+        self.max_rows = max_rows
+        self.coef = coef
+        self.entropy_sum = entropy_sum
+        self.games = {i: [] for i in range(count)}
+        self.tasks = []
+        self.early_games = 0
+        if self.stream is not None:
+            # The preceding optimizer step and this batch's zero scalar must be visible.
+            self.stream.wait_stream(torch.cuda.current_stream(entropy_sum.device))
+
+    def consume(self, history, ended):
+        """Move this round's learner decisions into per-game buffers."""
+        for decision in history:
+            self.games[decision[1]].append(decision)
+        history.clear()
+        ready, rewards = [], {}
+        for index, reward in ended:
+            decisions = self.games.pop(index)
+            if not decisions:
+                continue
+            ready.extend(decisions)
+            rewards[index] = reward
+        if not ready:
+            return
+        if self.games:
+            self.early_games += len(rewards)
+        self.tasks.append(self.executor.submit(self._backward, ready, rewards))
+
+    @torch.enable_grad()
+    def _backward(self, ready, rewards):
+        entropy_count = peak_rows = 0
+        with torch.cuda.stream(self.stream):
+            for chunk in _chunks(ready, self.limit, self.max_rows):
+                n, rows = _backward_chunk(
+                    self.model, self.entropy_sum.device, chunk, rewards, self.count,
+                    self.coef > 0, self.coef, self.entropy_sum,
+                )
+                entropy_count += n
+                peak_rows = max(peak_rows, rows)
+        return entropy_count, peak_rows
+
+    def finish(self):
+        if self.games:
+            raise RuntimeError("終局していない対局があります")
+        results = [task.result() for task in self.tasks]
+        if self.stream is not None:
+            # Clip and update on the caller stream. Keep side-stream gradient
+            # storage alive until that stream is finished using it.
+            caller = torch.cuda.current_stream(self.entropy_sum.device)
+            caller.wait_stream(self.stream)
+            for param in self.model.parameters():
+                if param.grad is not None:
+                    param.grad.record_stream(caller)
+        return sum(n for n, _ in results), max((rows for _, rows in results), default=0)
+
+
 def _train(args, model, optimizer, summary, stream, clip_stats, pools, *, rollout=None):
+    with ExitStack() as stack:
+        executor = backward_stream = None
+        if pools and _overlap_enabled(args, model):
+            backward_stream = torch.cuda.Stream(device=next(model.parameters()).device)
+            stack.callback(backward_stream.synchronize)
+            executor = stack.enter_context(ThreadPoolExecutor(1, thread_name_prefix="batch-backward"))
+            print("同一バッチ内で CPU 対局と GPU 逆伝播を並行実行")
+        _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
+                    rollout, executor, backward_stream)
+
+
+def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
+                rollout, executor, backward_stream):
     if rollout is None:
         rollout = parallel_rollout
     device = next(model.parameters()).device
@@ -460,9 +548,17 @@ def _train(args, model, optimizer, summary, stream, clip_stats, pools, *, rollou
     for start in range(0, args.games, args.batch_size):
         begin = perf_counter()
         count = min(args.batch_size, args.games - start)
+        optimizer.zero_grad(set_to_none=True)
+        batch_entropy_sum = torch.zeros((), device=device)
+        used_entropy_coef = entropy_coef
+        pipeline = None
         if pools:
+            if executor is not None and count > 1:
+                pipeline = _BatchBackward(executor, backward_stream, model, count, args.train_chunk,
+                                          max_rows, used_entropy_coef, batch_entropy_sum)
             with torch.no_grad():
-                history, final_rewards = rollout(args, model, start, count, pools, stream, summary)
+                history, final_rewards = rollout(args, model, start, count, pools, stream, summary,
+                                                 pipeline=pipeline)
         else:
             envs = []
             states = []
@@ -502,24 +598,24 @@ def _train(args, model, optimizer, summary, stream, clip_stats, pools, *, rollou
                     del dist
 
             final_rewards = [state.rewards for state in states]
-        optimizer.zero_grad(set_to_none=True)
-        # このバッチの正規化エントロピーをGPU上で集計する。
-        batch_entropy_sum = torch.zeros(
-            (),
-            device=device,
-        )
-        batch_entropy_count = 0
         mean_entropy = None
-        # 今回のバッチで実際に使用する係数
-        used_entropy_coef = entropy_coef
-        for decisions in _chunks(history, args.train_chunk, max_rows):
-            num_entropy, num_rows = _backward_chunk(
-                model, device, decisions, final_rewards, count,
-                entropy_enabled, used_entropy_coef, batch_entropy_sum,
-            )
-            batch_entropy_count += num_entropy
-            vram.rows = max(vram.rows, num_rows)
-        if history:
+        if pipeline is not None:
+            if history:
+                raise RuntimeError("未処理の学習履歴があります")
+            batch_entropy_count, peak_rows = pipeline.finish()
+            vram.rows = max(vram.rows, peak_rows)
+            has_decisions = bool(pipeline.tasks)
+        else:
+            batch_entropy_count = 0
+            for decisions in _chunks(history, args.train_chunk, max_rows):
+                num_entropy, num_rows = _backward_chunk(
+                    model, device, decisions, final_rewards, count,
+                    entropy_enabled, used_entropy_coef, batch_entropy_sum,
+                )
+                batch_entropy_count += num_entropy
+                vram.rows = max(vram.rows, num_rows)
+            has_decisions = bool(history)
+        if has_decisions:
             if clip_stats:
                 clip_stats.record(model)
             # 方策ネットワークのパラメータ
@@ -589,6 +685,8 @@ def _train(args, model, optimizer, summary, stream, clip_stats, pools, *, rollou
             f"{start + count}/{args.games} 局、"
             f"{speed:.2f} 局/秒"
         )
+        if pipeline is not None:
+            message += f" | 先行逆伝播={pipeline.early_games}/{count}局"
         if mean_entropy is not None:
             message += (
                 f" | H_norm={mean_entropy:.4f}"

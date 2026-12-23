@@ -1,6 +1,7 @@
 """Shared CPU-only utilities for synchronous rollout jobs."""
 from concurrent.futures import as_completed
 from functools import lru_cache
+from itertools import zip_longest
 from pathlib import Path
 import math
 import os
@@ -18,11 +19,34 @@ def job_count(args, count):
     requested = getattr(args, "rollout_jobs", 0)
     if requested < 0:
         raise ValueError("--rollout-jobs must be nonnegative")
+    # One worker still needs two jobs to return any games before batch end.
+    if not requested and args.workers == 1 and getattr(args, "device", None) == "cuda":
+        if int(os.getenv("WB_OVERLAP", "1")) == 1:
+            requested = 2
     return min(count, max(args.workers, requested))
 
 
-def collect_jobs(pool, fn, start, count, args, logging, matches=None):
-    """Launch larger/more heterogeneous groups first. Serialize in logical order."""
+def _history(batches, start, matches):
+    """Interleave rounds by job and retain only actions taken by the learner."""
+    history = []
+    for group in zip_longest(*batches):
+        for part in group:
+            if part is None:
+                continue
+            decisions, packed, choices = part
+            rows = compact_rows.views(packed, [d[2] for d in decisions])
+            for row, (number, seat, _), choice in zip(rows, decisions, choices):
+                index = number - start
+                if matches is not None:
+                    opponent, learner = matches[index]
+                    if opponent >= 0 and seat != learner:
+                        raise RuntimeError("固定側の行動が学習履歴に混入しました")
+                history.append((row, index, seat, choice))
+    return history
+
+
+def collect_jobs(pool, fn, start, count, args, logging, matches=None, *, pipeline=None):
+    """Send completed jobs to backward immediately, or return ordered history."""
     n = job_count(args, count)
     buffer = getattr(pool, "transfer", None)
     if buffer is not None and len(buffer) < n:
@@ -41,10 +65,16 @@ def collect_jobs(pool, fn, start, count, args, logging, matches=None):
     for job in as_completed(pending):
         slot = pending[job]
         rounds, finished = compact_rows.receive(job.result(), buffer, slot)
-        batches[slot] = rounds
+        if pipeline is None:
+            batches[slot] = rounds
+        else:
+            # Each job owns its transfer slot until the batch update. The next
+            # collect_jobs call cannot overwrite a view during backward.
+            history = _history([rounds], start, matches)
+            pipeline.consume(history, [(number-start, reward) for number, reward, _, _ in finished])
         for number, reward, log, stats in finished:
             results[number] = reward, log, stats
-    return batches, results
+    return (_history(batches, start, matches) if pipeline is None else []), results
 
 
 @lru_cache(16)

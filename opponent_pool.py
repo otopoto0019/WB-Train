@@ -6,7 +6,7 @@ import random
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from io import StringIO
-from itertools import islice, zip_longest
+from itertools import islice
 from multiprocessing import get_context
 
 import torch
@@ -166,27 +166,17 @@ def play(first, assignments, args, logging, slot=None):
 
 
 @torch.no_grad()
-def collect(args, model, start, count, pools, stream, summary):
+def collect(args, model, start, count, pools, stream, summary, *, pipeline=None):
     pool, policy, plan, results = pools
     # 前のバッチがすべて終了した時点で、学習側の共有メモリだけを同期。
     policy.net.load_state_dict(model.net.state_dict())
     if hasattr(policy, "card_embedding"):
         policy.card_embedding.load_state_dict(model.card_embedding.state_dict())
     matches = list(islice(plan, count))
-    batches, finished = cr.collect_jobs(pool, play, start, count, args, stream is not None, matches)
-    history, rewards = [], []
-    for group in zip_longest(*batches):
-        for part in group:
-            if part is None:
-                continue
-            decisions, packed, choices = part
-            rows = compact_rows.views(packed, [d[2] for d in decisions])
-            for row, (number, seat, _), k in zip(rows, decisions, choices):
-                index = number - start
-                opp, learner = matches[index]
-                if opp >= 0 and seat != learner:
-                    raise RuntimeError("固定側の行動が学習履歴に混入しました")
-                history.append((row, index, seat, k))
+    history, finished = cr.collect_jobs(
+        pool, play, start, count, args, stream is not None, matches, pipeline=pipeline,
+    )
+    rewards = []
     for i, (opp, learner) in enumerate(matches):
         reward, log, stats = finished[start+i]
         rewards.append(reward)

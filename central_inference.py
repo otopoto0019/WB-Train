@@ -69,7 +69,7 @@ def decide(groups, policies, args, start, history, summary):
 
 
 @torch.no_grad()
-def collect(args, model, start, count, pools, stream, summary):
+def collect(args, model, start, count, pools, stream, summary, *, pipeline=None):
     workers, policies, plan, results = pools
     if policies[0] is not model:
         policies[0].load_state_dict(model.state_dict())
@@ -84,15 +84,20 @@ def collect(args, model, start, count, pools, stream, summary):
     history, finished = [], {}
     while pending:
         groups = defaultdict(list)
+        completed = []
         for w, future in sorted(pending.items()):
             partial, ended = future.result()
             for number, reward, log, stats in ended:
                 finished[number] = reward, log, stats
+                completed.append((number-start, reward))
             for key, (decisions, packed) in partial.items():
                 groups[key].append((w, decisions, packed))
         commands = decide(groups, policies, args, start, history, summary if stream is not None else None)
         pending = {w: workers[w].submit(rw.advance_mixed, choices)
                    for w, choices in commands.items()}
+        if pipeline is not None:
+            # Dispatch the next CPU round before scheduling completed games.
+            pipeline.consume(history, completed)
     rewards = []
     for i, (opp, learner) in enumerate(matches):
         reward, log, stats = finished[start+i]

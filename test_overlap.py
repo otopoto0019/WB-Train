@@ -1,0 +1,110 @@
+from concurrent.futures import ThreadPoolExecutor
+import copy
+import os
+from threading import Event
+from types import SimpleNamespace
+from unittest import TestCase, mock, skipUnless
+
+import torch
+
+import compact_rows
+import cpu_rollout
+import gpu_train as gpu
+from train_policy import PolicyWithBaseline
+
+
+def sample():
+    rng = torch.Generator().manual_seed(123)
+    rows = []
+    for game, seat, size in [(0, 0, 3), (1, 1, 2), (0, 1, 4), (1, 0, 2)]:
+        context = torch.randn(4, generator=rng).numpy()
+        moves = torch.randn(size, 3, generator=rng).numpy()
+        rows.append((compact_rows.CompactRow(context, moves), game, seat, size-1))
+    return rows, [(1, -1), (-1, 1)]
+
+
+class Overlap(TestCase):
+    def test_single_worker_jobs(self):
+        args = SimpleNamespace(workers=1, rollout_jobs=0, device="cuda")
+        with mock.patch.dict(os.environ, WB_OVERLAP="1"):
+            self.assertEqual(cpu_rollout.job_count(args, 4), 2)
+            self.assertEqual(cpu_rollout.job_count(args, 1), 1)
+        with mock.patch.dict(os.environ, WB_OVERLAP="0"):
+            self.assertEqual(cpu_rollout.job_count(args, 4), 1)
+
+    def test_gradient_and_entropy(self):
+        rows, rewards = sample()
+        for coef in (0, 0.03):
+            with self.subTest(coef=coef), ThreadPoolExecutor(1) as executor:
+                model = PolicyWithBaseline(7, 4)
+                ref = copy.deepcopy(model)
+                entropy, expected = torch.zeros(()), torch.zeros(())
+                n, _ = gpu._backward_chunk(ref, torch.device("cpu"), rows, rewards, 2,
+                                            coef > 0, coef, expected)
+                pipe = gpu._BatchBackward(executor, None, model, 2, 8, 5, coef, entropy)
+                with torch.no_grad():
+                    pipe.consume(rows[:2], [])
+                    self.assertFalse(pipe.tasks)
+                    pipe.consume(rows[2:3], [(0, rewards[0])])
+                    pipe.consume(rows[3:], [(1, rewards[1])])
+                self.assertEqual(pipe.finish(), (n, 4))
+                self.assertEqual(pipe.early_games, 1)
+                torch.testing.assert_close(entropy, expected)
+                for x, y in zip(model.parameters(), ref.parameters()):
+                    torch.testing.assert_close(x.grad, y.grad, rtol=1e-5, atol=1e-6)
+
+    def test_missing_game_and_background_error(self):
+        rows, rewards = sample()
+        with ThreadPoolExecutor(1) as executor:
+            pipe = gpu._BatchBackward(executor, None, PolicyWithBaseline(7, 4),
+                                      2, 1, 0, 0, torch.zeros(()))
+            pipe.consume([], [(0, rewards[0])])
+            with self.assertRaisesRegex(RuntimeError, "終局"):
+                pipe.finish()
+            with mock.patch.object(gpu, "_backward_chunk", side_effect=ValueError("backward")):
+                pipe.consume(rows[1:2], [(1, rewards[1])])
+                with self.assertRaisesRegex(ValueError, "backward"):
+                    pipe.finish()
+
+    @skipUnless(torch.cuda.is_available(), "requires CUDA")
+    def test_backward_before_last_game_and_single_update(self):
+        args = SimpleNamespace(games=2, batch_size=2, train_chunk=8, entropy_coef=0.01,
+                               target_entropy=None, entropy_lr=0, entropy_min=0, entropy_max=1,
+                               policy_clip=10, value_clip=50)
+        model = PolicyWithBaseline(7, 4).cuda()
+        ref = copy.deepcopy(model)
+        rows, rewards = sample()
+        started = Event()
+        caller = torch.cuda.current_stream()
+        original = gpu._backward_chunk
+
+        def backward(*args):
+            self.assertNotEqual(caller, torch.cuda.current_stream())
+            result = original(*args)
+            torch.cuda.current_stream().synchronize()
+            started.set()
+            return result
+
+        def rollout(*args, pipeline):
+            if pipeline is None:
+                return rows, rewards
+            pipeline.consume(rows[:3], [(0, rewards[0])])
+            # The second result is unavailable until real CUDA backward finishes.
+            self.assertTrue(started.wait(timeout=15))
+            for p, q in zip(model.parameters(), ref.parameters()):
+                self.assertTrue(torch.equal(p, q))
+            pipeline.consume(rows[3:], [(1, rewards[1])])
+            return [], rewards
+
+        def run(net, mode):
+            opt = torch.optim.SGD(net.parameters(), lr=0.1)
+            with mock.patch.dict(os.environ, WB_OVERLAP=mode, WB_VRAM_EVERY="0", WB_SAVE_GAMES="0"), \
+                    mock.patch.object(opt, "step", wraps=opt.step) as update:
+                gpu._train(args, net, opt, None, None, None, [True], rollout=rollout)
+                update.assert_called_once()
+
+        with mock.patch.object(gpu, "_backward_chunk", side_effect=backward):
+            run(model, "1")
+        run(ref, "0")
+        for p, q in zip(model.parameters(), ref.parameters()):
+            torch.testing.assert_close(p, q, atol=1e-6, rtol=1e-5)
