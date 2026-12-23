@@ -171,9 +171,14 @@ def make_scorer(model):
         scratch = torch.empty((1024,218),dtype=torch.float32,device="cpu")
         target = scratch.numpy()
 
+    import os
+    share = os.getenv("WB_SHARE_FUSION") == "1"
     def score(contexts, moves, sizes):
         n = contexts.shape[1]
         count = moves.size(0)
+        if share and fast and count >= 128 and moves[:, 5].any():
+            from split_logits import split_logits
+            return split_logits(model, contexts, moves, sizes)
         if fast and n==1140 and count<=1024 and not torch.is_grad_enabled():
             # Worker-local scratch only; never store these buffers in replay.
             raw = moves.numpy()

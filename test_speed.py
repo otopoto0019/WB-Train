@@ -22,3 +22,20 @@ class SpeedTests(unittest.TestCase):
         self.assertEqual(len(meta), 4)
         rounds, _ = cr.receive(([(None, meta, None)], []), buf, 0)
         self.assertTrue((rounds[0][1].moves == moves.numpy()).all())
+
+    def test_fusion_gradients(self):
+        from unittest.mock import patch
+        import torch
+        from split_logits import split_logits
+        from train_policy import EmbeddingPolicy
+        model = EmbeddingPolicy(1288)
+        c = torch.randn(1, 1140)
+        moves = torch.randn(16, 148).repeat(10, 1)
+        moves[:, 108::4] = torch.arange(10)
+        moves[1:, 5] = 1
+        def run(mode):
+            with patch.dict("os.environ", WB_SHARE_FUSION=mode):
+                y = split_logits(model, c, moves, [160])
+                return (y, *torch.autograd.grad(y.mean(), tuple(model.parameters())))
+        for a, b in zip(run("0"), run("1")):
+            torch.testing.assert_close(a, b, atol=2e-6, rtol=1e-4)
