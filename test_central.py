@@ -1,3 +1,4 @@
+import os
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
@@ -10,6 +11,18 @@ from train_policy import EmbeddingPolicy
 
 
 class CentralInference(TestCase):
+    @mock.patch.dict(os.environ)
+    def test_inference_mode(self):
+        os.environ.pop("WB_INFERENCE", None)
+        self.assertFalse(central.enabled())
+        os.environ["WB_INFERENCE"] = "central"
+        self.assertTrue(central.enabled())
+        os.environ["WB_INFERENCE"] = "worker"
+        self.assertFalse(central.enabled())
+        os.environ["WB_INFERENCE"] = "invalid"
+        with self.assertRaises(ValueError):
+            central.enabled()
+
     def test_routing(self):
         def part(worker, game, seat, n):
             packed = PackedRows(np.zeros((1, 3), np.float32), np.zeros((n, 2), np.float32))

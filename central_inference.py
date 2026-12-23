@@ -18,7 +18,7 @@ from split_logits import split_logits
 
 
 def enabled():
-    mode = os.getenv("WB_INFERENCE", "central")
+    mode = os.getenv("WB_INFERENCE", "worker")
     if mode not in ("central", "worker"):
         raise ValueError("WB_INFERENCE must be central or worker")
     return mode == "central"

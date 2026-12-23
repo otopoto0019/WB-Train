@@ -83,12 +83,12 @@ python -m unittest -v
 - python build_native.py --features-only で特徴量だけをビルドできます。--clean は現在の Python 用の拡張と単体版の成果物を取り除きます。通常ビルドでは旧 Cython 拡張も取り除きます。
 - test_simulator は Python 版と全手の状態を比較します。WB_PARITY_GAMES で公開状態、WB_H2_GAMES で特徴量の比較局数を指定できます。未ビルド時には対象のテストがスキップされます。
 
-## 推論の中央集約
+## 推論方式の選択
 
-train_pool.py は親プロセスの --device 上で学習モデルと固定相手ごとに全ワーカーの局面をまとめて採点します。
-train_cpu_rollout.py は親の CPU で推論し CUDA で更新します。抽選は親の CPU で行い、固定相手の選択は学習から除外します。
-従来の各ワーカー推論に戻す場合は WB_INFERENCE=worker を指定してください。--rollout-jobs は従来方式のみで有効です。
-抽選順が変わるため、同じ seed でも従来方式と対局結果が変わる場合があります。
+train_pool.py と train_cpu_rollout.py は、WB_INFERENCE が未設定のとき各ワーカーの CPU で推論します。WB_INFERENCE=worker でも同じ動作になります。--rollout-jobs はワーカー推論でのみ有効です。
+
+WB_INFERENCE=central を指定すると、親プロセスが全ワーカーの局面をモデルごとにまとめて採点します。train_pool.py は --device で指定したデバイスで推論し、train_cpu_rollout.py は CPU で推論して CUDA で更新します。中央推論では親の CPU で抽選し、固定相手の選択は学習から除外します。
+推論方式によって抽選順が変わるため、同じ seed でも対局結果が異なる場合があります。
 
 ## 同一バッチ内の対局と逆伝播
 
