@@ -1,3 +1,4 @@
+#include <unordered_set>
 #pragma once
 #include "random.hpp"
 #include "h2.hpp"

@@ -71,7 +71,15 @@ V extra_cards_on_entry(V g, V p, V u) {
 V extra_cards_event(V g, V kind, V p, V q, V i, V u, V target, V paid) {
     V ally, candidates, enemy, fairy, follower, living, replacement, sister, soldier, token, v, unused,
         v_copy, zombie;
-    fusion_event(g, kind, p, q, i, u, target);
+    // Only these source IDs have triggers in fusion_event.
+    switch (i.n) {
+    case 10071110: case 10071310: case 10072110: case 11072110:
+    case 11073110: case 10671120: case 11072120: case 90074110:
+    case 10933110: case 10934110: case 11072310: case 11073310:
+    case 11074110: case 90073110: case 90073120: case 90073130:
+    case 11074120:
+        fusion_event(g, kind, p, q, i, u, target);
+    }
     remaining_effects_event(g, kind, p, q, i, u, target, paid);
     late_events_event(g, kind, p, q, i, u, target, paid);
     board_effects_event(g, kind, p, q, i, u, target, paid);
