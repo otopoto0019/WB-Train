@@ -6,6 +6,7 @@ from typing import NamedTuple
 import cpu_rollout
 import cpu_features
 import worker_h2
+import feature_backend
 import numpy as np
 import torch
 
@@ -20,7 +21,7 @@ from train_policy import input_parts
 def inputs(state, width=None, raw_ids=False):
     if raw_ids and width == 1288:
         if isinstance(state.observation,worker_h2.LiveView):
-            return worker_h2.parts(state)
+            return feature_backend.parts(state)
         return cpu_features.parts(state)
     return input_parts(state, width=width, raw_ids=raw_ids)
 

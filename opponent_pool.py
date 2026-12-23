@@ -13,6 +13,7 @@ import compact_rows
 import cpu_rollout as cr
 import cpu_features
 import worker_h2
+import feature_backend
 
 import compare
 import gpu_train as gpu
@@ -78,7 +79,7 @@ def encode(t, model):
     width = model.input_width if embedding else model.net[0].in_features
     if embedding and width == 1288:
         if isinstance(t.observation,worker_h2.LiveView):
-            return worker_h2.parts(t)
+            return feature_backend.parts(t)
         return cpu_features.parts(t)
     return tp.input_parts(t, width=width, raw_ids=embedding)
 
