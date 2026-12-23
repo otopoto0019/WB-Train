@@ -2,7 +2,7 @@ import os
 import torch
 import torch.nn.functional as F
 
-def split_logits(model, contexts, moves, sizes):
+def split_logits(model, contexts, moves, sizes, groups=None):
     """既存の第1層の重みを列方向に分割する。バイアスは1回、ReLUは加算後。"""
     n = contexts.shape[1]
     actions = moves
@@ -18,8 +18,11 @@ def split_logits(model, contexts, moves, sizes):
     common = F.linear(contexts, first.weight[:, :n], first.bias)
     weight = first.weight[:, n:]
     individual = fusion_projection(model, moves, weight) if reuse else F.linear(actions, weight)
-    repeats = torch.as_tensor(sizes, device=moves.device, dtype=torch.long)
-    shared = torch.repeat_interleave(common, repeats, dim=0, output_size=moves.shape[0])
+    if groups is None:
+        repeats = torch.as_tensor(sizes, device=moves.device, dtype=torch.long)
+        shared = torch.repeat_interleave(common, repeats, dim=0, output_size=moves.shape[0])
+    else:
+        shared = common.index_select(0, groups)
     x = shared + individual
     for i in range(1, len(model.net)):
         x = model.net[i](x)

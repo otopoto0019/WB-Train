@@ -26,6 +26,18 @@ def views(packed, sizes):
 
 
 def tensors(rows, device):
+    if torch.device(device).type == "cuda":
+        # One pinned allocation and DMA per chunk. PyTorch caches pinned
+        # storage and tracks the copying stream before reusing the block.
+        n, m = len(rows), sum(len(r) for r in rows)
+        width, dim = rows[0].context.size, rows[0].moves.shape[1]
+        cut = n * width
+        host = torch.empty(cut + m*dim, dtype=torch.float32, pin_memory=True)
+        data = host.numpy()
+        data[:cut].reshape(n, width)[:] = np.asarray([r.context for r in rows])
+        np.concatenate([r.moves for r in rows], out=data[cut:].reshape(m, dim))
+        batch = host.to(device, non_blocking=True)
+        return batch[:cut].view(n, width), batch[cut:].view(m, dim)
     contexts = torch.from_numpy(np.stack([r.context for r in rows])).to(device, non_blocking=True)
     moves = torch.from_numpy(np.concatenate([r.moves for r in rows])).to(device, non_blocking=True)
     return contexts, moves

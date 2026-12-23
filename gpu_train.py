@@ -23,16 +23,17 @@ from train_policy import input_parts
 from split_logits import split_logits
 
 
-def flat_log_probs(scores, sizes, choices):
+def group_metadata(scores, sizes):
+    lengths = torch.as_tensor(sizes, device=scores.device, dtype=torch.long)
+    offsets = lengths.cumsum(0) - lengths
+    groups = torch.repeat_interleave(torch.arange(len(sizes), device=scores.device),
+                                     lengths, output_size=scores.shape[0])
+    return offsets, lengths, groups
+
+
+def flat_log_probs(scores, sizes, choices, metadata=None):
     # 各局面の候補を連続して並べてある。選択手の番号は局面内で0始まり。
-    starts = list(accumulate(sizes, initial=0))[:-1]
-    offsets = choices.new_tensor(starts)
-    lengths = choices.new_tensor(sizes)
-    groups = torch.repeat_interleave(
-        torch.arange(len(sizes), device=scores.device), lengths,
-        output_size=scores.numel(),
-    )
-    # 最大値は数値安定化のための定数。最大値経由の勾配は不要。
+    offsets, lengths, groups = metadata or group_metadata(scores, sizes)
     maxima = scores.new_full((len(sizes),), -float("inf"))
     maxima.scatter_reduce_(0, groups, scores.detach(), reduce="amax")
     shifted = scores - maxima[groups]
@@ -40,7 +41,7 @@ def flat_log_probs(scores, sizes, choices):
     return shifted[offsets + choices] - sums.log()
 
 
-def flat_log_probs_and_entropy(scores, sizes, choices):
+def flat_log_probs_and_entropy(scores, sizes, choices, metadata=None):
     """
     パディングなしで以下を同時に計算する。
 
@@ -54,19 +55,7 @@ def flat_log_probs_and_entropy(scores, sizes, choices):
         各局面の正規化エントロピー
     """
 
-    starts = list(accumulate(sizes, initial=0))[:-1]
-
-    offsets = choices.new_tensor(starts)
-    lengths = choices.new_tensor(sizes)
-
-    # 各合法手がどの局面に属するかを表す。
-    groups = torch.repeat_interleave(
-        torch.arange(len(sizes), device=scores.device),
-        lengths,
-        output_size=scores.numel(),
-    )
-
-    # Softmaxのオーバーフローを防止する。
+    offsets, lengths, groups = metadata or group_metadata(scores, sizes)
     maxima = scores.new_full(
         (len(sizes),),
         -float("inf"),
@@ -125,7 +114,8 @@ class TrainingScores:
     エントロピー正則化を計算する。
     """
 
-    def __init__(self, scores, sizes):
+    def __init__(self, scores, sizes, metadata=None):
+        self.metadata = metadata
         self.scores = scores
         self.sizes = sizes
 
@@ -134,7 +124,7 @@ class TrainingScores:
         return flat_log_probs(
             self.scores,
             self.sizes,
-            choices,
+            choices, self.metadata,
         )
 
     def log_prob_and_entropy(self, choices):
@@ -142,7 +132,7 @@ class TrainingScores:
         return flat_log_probs_and_entropy(
             self.scores,
             self.sizes,
-            choices,
+            choices, self.metadata,
         )
 
 
@@ -349,7 +339,9 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
     if isinstance(rows[0], compact_rows.CompactRow):
         sizes = [len(r) for r in rows]
         contexts, moves = compact_rows.tensors(rows, device)
-        dist = TrainingScores(split_logits(model, contexts, moves, sizes), sizes)
+        metadata = group_metadata(moves, sizes)
+        logits = split_logits(model, contexts, moves, sizes, groups=metadata[2])
+        dist = TrainingScores(logits, sizes, metadata)
     else:
         dist = distribution(model, rows, device)
     rewards = torch.tensor(
