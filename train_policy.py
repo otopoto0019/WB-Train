@@ -5,6 +5,7 @@ from action_context import action_context, EXTRA_WIDTH, attacking_units, resolve
 import numpy as np
 from struct import Struct
 import argparse
+import os
 import math
 import time
 from pathlib import Path
@@ -516,7 +517,17 @@ def main():
         model.load_state_dict(state, strict=True)
 
     model.to(args.device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
+    optim_options = {}
+    if args.device == "cuda":
+        precision = os.getenv("WB_PRECISION", "fp32")
+        if precision not in ("fp32", "tf32", "bf16"):
+            parser.error("WB_PRECISION must be fp32, tf32 or bf16")
+        if precision == "bf16" and not torch.cuda.is_bf16_supported():
+            parser.error("BF16 unavailable on this GPU")
+        torch.backends.cuda.matmul.allow_tf32 = precision == "tf32"
+        if os.getenv("WB_FUSED_ADAM") == "1":
+            optim_options["fused"] = True
+    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, **optim_options)
     from clip_stats import ClipStats, clip_model_gradients
     clip_stats = ClipStats(max_norm=args.policy_clip) if args.clip_stats else None
 

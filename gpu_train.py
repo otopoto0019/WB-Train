@@ -5,7 +5,7 @@ import time
 import math
 import os
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from io import StringIO
 from itertools import accumulate
 from multiprocessing import get_context
@@ -330,6 +330,12 @@ class _Monitor:
         return msg
 
 
+def training_precision(device):
+    if torch.device(device).type == "cuda" and os.getenv("WB_PRECISION") == "bf16":
+        return torch.autocast("cuda", dtype=torch.bfloat16)
+    return nullcontext()
+
+
 def _backward_chunk(model, device, decisions, final_rewards, count,
                     entropy_enabled, used_entropy_coef, batch_entropy_sum):
     # チャンク単位で一時テンソルの参照を手放す。勾配はバッチ全体で累積する。
@@ -340,7 +346,8 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
         sizes = [len(r) for r in rows]
         contexts, moves = compact_rows.tensors(rows, device)
         metadata = group_metadata(moves, sizes)
-        logits = split_logits(model, contexts, moves, sizes, groups=metadata[2])
+        with training_precision(device):
+            logits = split_logits(model, contexts, moves, sizes, groups=metadata[2]).float()
         dist = TrainingScores(logits, sizes, metadata)
     else:
         dist = distribution(model, rows, device)
@@ -360,9 +367,8 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
             contexts = torch.stack([r[0, :model.context_width] for r in rows])
         elif contexts.shape[1] != model.context_width:
             raise ValueError("価値モデルと局面の入力幅が異なります")
-        values = model.value_net(
-            contexts.to(device)
-        ).flatten()
+        with training_precision(device):
+            values = model.value_net(contexts.to(device)).flatten().float()
         # 方策損失から価値関数への逆伝播を防ぐ。
         advantage = rewards - values.detach()
         # 価値関数の損失
