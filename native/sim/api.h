@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
 #if defined(_WIN32) && defined(WB_EXPORTS)
 #define WB_API __declspec(dllexport)
 #elif defined(_WIN32)
@@ -15,9 +16,16 @@ typedef struct WBGame WBGame;
 // Errors return NULL. Read wb_error on the calling thread before the next call.
 WB_API WBGame *wb_create(uint64_t seed, const int *left, const int *right);
 WB_API const char *wb_error(void);
-// UTF-8 transition JSON is owned by the game until the next call on it.
-WB_API const char *wb_state(WBGame *game);
-WB_API const char *wb_step(WBGame *game, int action);
+// -1 inspects the current state. Nonnegative actions step exactly once.
+// winner is -1 while playing. Status calls return 1 on success, 0 on error.
+typedef struct WBFrame {
+    int player, count, winner;
+} WBFrame;
+WB_API int wb_advance(WBGame *game, int action, WBFrame *frame);
+// Capacities in floats. Buffers belong to the caller and are never retained.
+WB_API int wb_features(WBGame *game, float *context, size_t context_len, float *moves, size_t moves_len);
+// Binary public snapshot for logs and legacy models, valid until next snapshot.
+WB_API const uint8_t *wb_snapshot(WBGame *game, size_t *bytes);
 WB_API void wb_free(WBGame *game);
 #ifdef __cplusplus
 }

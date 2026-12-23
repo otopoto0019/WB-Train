@@ -1,12 +1,14 @@
 """Optional Python client of the standalone WB C ABI. No game rules live here."""
 import ctypes as ct
-import json
 import operator
 import os
 import secrets
+import struct
 import sys
 from types import SimpleNamespace
 import weakref
+
+import numpy as np
 
 from play_log import LoggedEnv, LogMixin
 from rl_api import ROOT, Transition, ShadowverseEnv, deck
@@ -16,14 +18,57 @@ LIBRARY = ROOT / "build" / ("wb_sim.dll" if sys.platform == "win32" else
 Deck = ct.c_int * 40
 
 
+class Frame(ct.Structure):
+    _fields_ = [(name, ct.c_int) for name in ("player", "count", "winner")]
+
+
+class BinaryFeatures:
+    """Caller-owned float32 arrays. They remain valid after step or close."""
+    __slots__ = ("context", "moves")
+
+    def __init__(self, count):
+        self.context = np.empty(1140, dtype=np.float32)
+        self.moves = np.empty((count, 148), dtype=np.float32)
+
+
+def _snapshot(raw):
+    # Tags and little-endian word layout are defined by api.cpp::encode.
+    pos = 0
+
+    def read():
+        nonlocal pos
+        tag = raw[pos]
+        pos += 1
+        if tag <= 2:
+            return (None, False, True)[tag]
+        n, = struct.unpack_from("<i", raw, pos)
+        pos += 4
+        if tag == 3:
+            return n
+        if tag == 4:
+            pos += n
+            return raw[pos-n:pos].decode()
+        if tag == 5:
+            return [read() for _ in range(n)]
+        if tag == 6:
+            return {read(): read() for _ in range(n)}
+        raise ValueError("unknown snapshot tag")
+
+    data = read()
+    if pos != len(raw):
+        raise ValueError("unexpected data after snapshot")
+    return data
+
+
 def _load():
     lib = ct.CDLL(str(LIBRARY))
     for name, result, args in (
         ("wb_create", ct.c_void_p, [ct.c_uint64, Deck, Deck]),
         ("wb_free", None, [ct.c_void_p]),
         ("wb_error", ct.c_char_p, []),
-        ("wb_state", ct.c_char_p, [ct.c_void_p]),
-        ("wb_step", ct.c_char_p, [ct.c_void_p, ct.c_int]),
+        ("wb_advance", ct.c_int, [ct.c_void_p, ct.c_int, ct.POINTER(Frame)]),
+        ("wb_features", ct.c_int, [ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t]),
+        ("wb_snapshot", ct.c_void_p, [ct.c_void_p, ct.POINTER(ct.c_size_t)]),
     ):
         fn = getattr(lib, name)
         fn.restype = result
@@ -65,7 +110,7 @@ class NativeEnv:
         if not self._handle:
             raise ValueError(lib.wb_error().decode())
         self._release = weakref.finalize(self, lib.wb_free, self._handle)
-        return self._decode(lib.wb_state(self._handle))
+        return self._advance(-1)
 
     def step(self, action_index):
         if not self._handle or self._done:
@@ -75,14 +120,26 @@ class NativeEnv:
         k = operator.index(action_index)
         if not 0 <= k < self._count:
             raise ValueError("Action index outside current legal actions.")
-        return self._decode(lib.wb_step(self._handle, k))
+        return self._advance(k)
 
-    def _decode(self, raw):
-        if raw is None:
-            message = lib.wb_error().decode()
-            self.close()
-            raise RuntimeError(message)
-        data = json.loads(raw)
+    def _fail(self):
+        message = lib.wb_error().decode()
+        self.close()
+        raise RuntimeError(message)
+
+    def _advance(self, action):
+        frame = Frame()
+        if not lib.wb_advance(self._handle, action, ct.byref(frame)):
+            self._fail()
+        self._count, self._done = frame.count, frame.winner >= 0
+        return self._decode(frame)
+
+    def _decode(self, frame):
+        size = ct.c_size_t()
+        raw = lib.wb_snapshot(self._handle, ct.byref(size))
+        if not raw:
+            self._fail()
+        data = _snapshot(ct.string_at(raw, size.value))
         obs = data["observation"]
         for key in ("self", "opponent"):
             obs[key]["crests"] = list(map(tuple, obs[key]["crests"]))
@@ -91,8 +148,6 @@ class NativeEnv:
                 c["materials"] = tuple(c["materials"])
         data["actions"] = _tuple(data["actions"])
         data["rewards"] = tuple(data["rewards"])
-        self._count = len(data["actions"])
-        self._done = data["done"]
         return Transition(**data)
 
 
@@ -118,6 +173,21 @@ class NativeLoggedEnv(LogMixin, NativeEnv):
 
 
 class NativeWorkerEnv(NativeEnv):
+    """Internal H2 decisions use indices only. Forced moves skip encoding."""
+    def _decode(self, frame):
+        features = None
+        if not self._done and frame.count > 1:
+            features = BinaryFeatures(frame.count)
+            c, m = features.context, features.moves
+            if not lib.wb_features(self._handle, c.ctypes.data, c.size, m.ctypes.data, m.size):
+                self._fail()
+        winner = frame.winner if self._done else None
+        reward = 0 if winner is None else 1 if winner == 0 else -1
+        return Transition(frame.player, features, range(frame.count),
+                          (reward, -reward), self._done, winner)
+
+
+class SnapshotWorkerEnv(NativeEnv):
     """Adapt a public transition to the H2 encoder without exposing hidden cards."""
     def reset(self, seed=None):
         import worker_h2
@@ -157,6 +227,6 @@ def rollout_class(direct):
     if not direct:
         return Environment
     if lib:
-        return NativeWorkerEnv
+        return SnapshotWorkerEnv if os.getenv("WB_FEATURES") == "python" else NativeWorkerEnv
     from worker_h2 import WorkerEnv
     return WorkerEnv

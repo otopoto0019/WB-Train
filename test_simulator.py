@@ -98,16 +98,36 @@ class SimulatorParity(unittest.TestCase):
         import worker_h2
         import feature_backend
         import torch
-        for seed, decks in generated_decks(range(7)):
+        for seed, decks in generated_decks(range(int(os.getenv("WB_H2_GAMES", 49)))):
             reference = worker_h2.WorkerEnv(_decks=decks)
             native = NativeWorkerEnv(_decks=decks)
             a, b = reference.reset(seed), native.reset(seed)
             rng = random.Random(seed + 100)
             while not a.done:
-                for x, y in zip(worker_h2.parts(a), feature_backend.parts(b)):
-                    torch.testing.assert_close(x, y, atol=0, rtol=0)
+                self.assertEqual((a.player, len(a.actions)), (b.player, len(b.actions)))
+                if len(a.actions) > 1:
+                    for x, y in zip(worker_h2.parts(a), feature_backend.parts(b)):
+                        torch.testing.assert_close(x, y, atol=0, rtol=0,
+                                                   msg=lambda msg: f"seed={seed} {msg}")
                 k = rng.randrange(len(a.actions))
                 a, b = reference.step(k), native.step(k)
+            self.assertEqual((b.done, b.rewards, b.winner), (True, a.rewards, a.winner))
+
+    def test_feature_buffers(self):
+        import feature_backend
+        env = NativeWorkerEnv()
+        state = env.reset(123)
+        c, m = feature_backend.parts(state)
+        self.assertEqual(c.data_ptr(), state.observation.context.ctypes.data)
+        self.assertEqual(m.data_ptr(), state.observation.moves.ctypes.data)
+        self.assertFalse(lib.wb_features(env._handle, c.data_ptr(), c.numel() - 1,
+                                         m.data_ptr(), m.numel()))
+        self.assertFalse(lib.wb_features(env._handle, c.data_ptr(), c.numel(),
+                                         m.data_ptr(), m.numel() - 1))
+        saved = c.clone(), m.clone()
+        env.step(0)
+        env.close()
+        self.assertTrue(c.equal(saved[0]) and m.equal(saved[1]))
 
 
 @unittest.skipUnless(CLI.exists(), "build the CLI first")

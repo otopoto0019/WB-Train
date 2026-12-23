@@ -25,6 +25,7 @@ static std::array<int, 40> deck(const char *path) {
         throw std::invalid_argument("extra cards");
     return ids;
 }
+std::string cli_display(WBGame *game);
 int main(int argc, char **argv) {
     try {
         if (argc != 4)
@@ -34,15 +35,16 @@ int main(int argc, char **argv) {
             wb_create(std::stoull(argv[1]), left.data(), right.data()), wb_free);
         if (!game)
             throw std::runtime_error(wb_error());
-        auto result = wb_state(game.get());
+        WBFrame frame{};
         for (;;) {
-            if (!result)
-                throw std::runtime_error(wb_error());
-            std::cout << result << std::endl;
+            std::cout << cli_display(game.get()) << std::endl;
             int action;
             if (!(std::cin >> action))
                 return std::cin.eof() ? 0 : 1;
-            result = wb_step(game.get(), action);
+            if (action < 0)
+                throw std::invalid_argument("invalid action index");
+            if (!wb_advance(game.get(), action, &frame))
+                throw std::runtime_error(wb_error());
         }
     } catch (const std::exception &e) {
         std::cerr << e.what() << std::endl;

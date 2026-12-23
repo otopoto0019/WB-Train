@@ -1,5 +1,6 @@
 #pragma once
 #include "random.hpp"
+#include "h2.hpp"
 namespace wb {
 #include "constants.inc"
 
@@ -168,6 +169,9 @@ class Simulator {
         }
         legal();
     }
+#include "features.inc"
+    int actor() const {return seat();}
+    int winner() const {return done()?game.at("winner").number():-1;}
     bool done() const { return game.at("winner").kind != V::Nil; }
     int count() const { return actions.size(); }
     void step(int index) {

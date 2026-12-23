@@ -14,7 +14,7 @@ wb::V read_deck(const int *ids) {
 } // namespace
 struct WBGame {
     wb::Simulator sim;
-    std::string json;
+    std::vector<uint8_t> snapshot;
     WBGame(uint64_t seed, const int *a, const int *b) : sim(seed, read_deck(a), read_deck(b)) {}
 };
 WBGame *wb_create(uint64_t seed, const int *a, const int *b) {
@@ -26,26 +26,77 @@ WBGame *wb_create(uint64_t seed, const int *a, const int *b) {
     }
 }
 const char *wb_error() { return last_error.c_str(); }
-const char *wb_state(WBGame *g) {
+int wb_advance(WBGame *g, int action, WBFrame *out) {
     try {
-        if (!g)
-            throw std::invalid_argument("null game");
-        g->json = g->sim.transition().json();
-        return g->json.c_str();
+        if (!g || !out || action < -1)
+            throw std::invalid_argument("invalid frame arguments");
+        if (action != -1)
+            g->sim.step(action);
+        *out = {g->sim.actor(), g->sim.count(), g->sim.winner()};
+        return 1;
+    } catch (const std::exception &e) {
+        last_error = e.what();
+        return 0;
+    }
+}
+int wb_features(WBGame *g, float *ctx, size_t n, float *moves, size_t m) {
+    try {
+        if (!g || !ctx || !moves || n < wb::h2::context_width ||
+            m < size_t(g->sim.count()) * wb::h2::move_width)
+            throw std::invalid_argument("invalid feature buffers");
+        g->sim.features(ctx, moves);
+        return 1;
+    } catch (const std::exception &e) {
+        last_error = e.what();
+        return 0;
+    }
+}
+namespace {
+// Public snapshot only. Scalars and lengths use little-endian 32-bit words.
+// Tags 0..6: null, false, true, int, UTF-8, sequence, dictionary.
+using Bytes = std::vector<uint8_t>;
+void word(Bytes &out, uint32_t n) {
+    for (int shift = 0; shift < 32; shift += 8)
+        out.push_back(uint8_t(n >> shift));
+}
+void encode(Bytes &out, const wb::V &v) {
+    using wb::V;
+    if (v.kind == V::Nil)
+        out.push_back(0);
+    else if (v.kind == V::Boolean)
+        out.push_back(1 + v.n);
+    else if (v.numeric()) {
+        out.push_back(3);
+        word(out, v.n);
+    } else if (v.kind == V::Text) {
+        out.push_back(4);
+        word(out, v.size());
+        out.insert(out.end(), v.data->text.begin(), v.data->text.end());
+    } else if (v.kind == V::Map || v.kind == V::List || v.kind == V::Set) {
+        out.push_back(v.kind == V::Map ? 6 : 5);
+        word(out, v.size());
+        for (auto &key : v.data->seq) {
+            encode(out, key);
+            if (v.kind == V::Map)
+                encode(out, v.at(key));
+        }
+    } else
+        throw std::invalid_argument("private record in snapshot");
+}
+} // namespace
+const uint8_t *wb_snapshot(WBGame *g, size_t *bytes) {
+    try {
+        if (!g || !bytes)
+            throw std::invalid_argument("invalid snapshot arguments");
+        g->snapshot.clear();
+        encode(g->snapshot, g->sim.transition());
+        *bytes = g->snapshot.size();
+        return g->snapshot.data();
     } catch (const std::exception &e) {
         last_error = e.what();
         return nullptr;
     }
 }
-const char *wb_step(WBGame *g, int action) {
-    try {
-        if (!g)
-            throw std::invalid_argument("null game");
-        g->sim.step(action);
-        return wb_state(g);
-    } catch (const std::exception &e) {
-        last_error = e.what();
-        return nullptr;
-    }
-}
+// The standalone interactive CLI retains its human-readable display.
+std::string cli_display(WBGame *g) { return g->sim.transition().json(); }
 void wb_free(WBGame *g) { delete g; }
