@@ -15,7 +15,7 @@ def split_logits(model, contexts, moves, sizes, groups=None):
         details = torch.cat((emb, slots[:, :, 1:]), dim=2).flatten(1)
         actions = torch.cat((moves[:, :-40], details), dim=1)
     first = model.net[0]
-    common = F.linear(contexts, first.weight[:, :n], first.bias)
+    common = context_projection(contexts, first.weight[:, :n], first.bias)
     weight = first.weight[:, n:]
     individual = fusion_projection(model, moves, weight) if reuse else F.linear(actions, weight)
     if groups is None:
@@ -49,3 +49,17 @@ def fusion_projection(model, moves, weight):
         projected = projected + F.linear(values, weights)[inverse]
     result[fuse] = projected.to(result.dtype)
     return result
+
+
+def context_projection(contexts, weight, bias):
+    """H2 packs 625 counts immediately before the four 25-wide recent plays."""
+    if (contexts.shape[1] != 1140 or contexts.device.type != "cpu"
+            or contexts.requires_grad or os.getenv("WB_SPARSE_HISTORY") != "1"):
+        return F.linear(contexts, weight, bias)
+    history = contexts[:, 415:1040]
+    row, col = history.nonzero(as_tuple=True)
+    out = F.linear(contexts[:, :415], weight[:, :415], bias)
+    out = out + F.linear(contexts[:, 1040:], weight[:, 1040:])
+    # Keep even the empty history connected to the same parameter.
+    values = weight.T.index_select(0, col + 415) * history[row, col, None]
+    return out.index_add(0, row, values)

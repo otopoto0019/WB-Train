@@ -39,3 +39,18 @@ class SpeedTests(unittest.TestCase):
                 return (y, *torch.autograd.grad(y.mean(), tuple(model.parameters())))
         for a, b in zip(run("0"), run("1")):
             torch.testing.assert_close(a, b, atol=2e-6, rtol=1e-4)
+
+    def test_sparse_history(self):
+        from unittest.mock import patch
+        import torch
+        from split_logits import context_projection
+        x = torch.randn(4, 1140)
+        x[:, 415:1040] = 0
+        x[0, 416] = x[2, 1039] = 1
+        layer = torch.nn.Linear(1140, 64)
+        with patch.dict("os.environ", WB_SPARSE_HISTORY="1"):
+            y = context_projection(x, layer.weight, layer.bias)
+        ref = layer(x)
+        torch.testing.assert_close(y, ref)
+        for a, b in zip(*(torch.autograd.grad(v.sum(), tuple(layer.parameters())) for v in (y, ref))):
+            torch.testing.assert_close(a, b)

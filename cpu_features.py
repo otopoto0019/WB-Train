@@ -172,6 +172,7 @@ def make_scorer(model):
         target = scratch.numpy()
 
     import os
+    from split_logits import context_projection
     share = os.getenv("WB_SHARE_FUSION") == "1"
     def score(contexts, moves, sizes):
         n = contexts.shape[1]
@@ -188,14 +189,14 @@ def make_scorer(model):
             detail[:,:,8:] = slots[:,:,1:]
             ids = slots[:,:,0].astype(np.intp)
             detail[:,:,:8] = table.take(ids, axis=0)
-            common = F.linear(contexts,common_weight,b)
+            common = context_projection(contexts,common_weight,b)
             individual = F.linear(scratch[:count],action_weight)
         else:
             slots = moves[:,-40:].reshape(-1,10,4)
             vectors = torch.embedding(embedding, slots[:,:,0].long(), 0)
             details = torch.cat((vectors,slots[:,:,1:]),dim=2).flatten(1)
             actions = torch.cat((moves[:,:-40],details),dim=1)
-            common = F.linear(contexts,w[:,:n],b)
+            common = context_projection(contexts,w[:,:n],b)
             individual = F.linear(actions,w[:,n:])
         if len(sizes)==1:
             x = common + individual
