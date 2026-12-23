@@ -19,7 +19,8 @@ from torch.nn.utils.rnn import pad_sequence
 import rollout_workers
 from parallel_train import TOTALS, PAIRS, merge_stats
 from native_env import Environment as ShadowverseEnv, TrainingLog as LoggedEnv
-from train_policy import policy_inputs
+from train_policy import input_parts
+from split_logits import split_logits
 
 
 def flat_log_probs(scores, sizes, choices):
@@ -147,7 +148,10 @@ class TrainingScores:
 
 def distribution(model, rows, device):
     sizes = [len(row) for row in rows]
-    logits = model(torch.cat(rows).to(device))
+    if isinstance(rows[0], compact_rows.CompactRow):
+        logits = split_logits(model, *compact_rows.tensors(rows, device), sizes)
+    else:
+        logits = model(torch.cat(rows).to(device))
     if torch.is_grad_enabled():
         return TrainingScores(logits, sizes)
     padded = pad_sequence(logits.split(sizes), batch_first=True, padding_value=-math.inf)
@@ -185,7 +189,7 @@ def parallel_rollout(args, model, start, count, pools, stream, summary, *, pipel
                 results[number] = (rewards, log, stats)
                 ended.append((number - start, rewards))
             if decisions:
-                rows.extend(matrix.unpack([d[2] for d in decisions]))
+                rows.extend(compact_rows.views(matrix, [d[2] for d in decisions]))
                 metadata.extend((w, number, seat) for number, seat, size in decisions)
         pending = {}
         if rows:
@@ -344,9 +348,8 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
     contexts = None
     if isinstance(rows[0], compact_rows.CompactRow):
         sizes = [len(r) for r in rows]
-        matrix, contexts = compact_rows.assemble(rows, sizes, device)
-        dist = TrainingScores(model(matrix), sizes)
-        del matrix
+        contexts, moves = compact_rows.tensors(rows, device)
+        dist = TrainingScores(split_logits(model, contexts, moves, sizes), sizes)
     else:
         dist = distribution(model, rows, device)
     rewards = torch.tensor(
@@ -582,7 +585,10 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
                         states[i] = state
                         if not state.done:
                             ids.append(i)
-                            rows.append(policy_inputs(state, model))
+                            emb = hasattr(model, "card_embedding")
+                            width = model.input_width if emb else model.net[0].in_features
+                            ctx, moves = input_parts(state, width=width, raw_ids=emb)
+                            rows.append(compact_rows.CompactRow(ctx.numpy(), moves.numpy()))
                     if not ids:
                         break
                     dist = distribution(model, rows, device)

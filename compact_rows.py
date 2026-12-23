@@ -1,4 +1,4 @@
-"""局面共通のデータを候補数倍にするのは、学習チャンクの処理時だけ。"""
+"""局面と候補を分けて転送し、第1層の局面計算を共有する。"""
 import numpy as np
 import torch
 
@@ -23,16 +23,10 @@ def views(packed, sizes):
         raise ValueError("局面数または候補数が一致しません")
 
 
-def assemble(rows, sizes, device):
-    # 前回と同じ候補順・同じfloat32の行列を作る。重みの分割や計算順変更は行わない。
+def tensors(rows, device):
     contexts = torch.from_numpy(np.stack([r.context for r in rows])).to(device, non_blocking=True)
     moves = torch.from_numpy(np.concatenate([r.moves for r in rows])).to(device, non_blocking=True)
-    index = torch.from_numpy(np.repeat(np.arange(len(rows), dtype=np.int64), sizes)).to(device, non_blocking=True)
-    width = contexts.shape[1]
-    matrix = contexts.new_empty((len(moves), width + moves.shape[1]))
-    torch.index_select(contexts, 0, index, out=matrix[:, :width])
-    matrix[:, width:].copy_(moves)
-    return matrix, contexts
+    return contexts, moves
 
 
 def allocate(workers):
