@@ -26,14 +26,14 @@ def views(packed, sizes):
         raise ValueError("局面数または候補数が一致しません")
 
 
-def tensors(rows, device):
-    if any(r.layout for r in rows):
+def tensors(rows, device, compact=False):
+    if not compact and any(r.layout for r in rows):
         from fusion_rows import expand
         rows = [CompactRow(r.context, expand(r.moves, r.layout)) for r in rows]
     if torch.device(device).type == "cuda":
         # One pinned allocation and DMA per chunk. PyTorch caches pinned
         # storage and tracks the copying stream before reusing the block.
-        n, m = len(rows), sum(len(r) for r in rows)
+        n, m = len(rows), sum(len(r.moves) for r in rows)
         width, dim = rows[0].context.size, rows[0].moves.shape[1]
         cut = n * width
         host = torch.empty(cut + m*dim, dtype=torch.float32, pin_memory=True)

@@ -109,7 +109,7 @@ def play(first, assignments, args, logging, slot=None):
         else:
             env = rollout_class(_direct)(args.p1, args.p2, _decks=decks)
         if _direct and not logging:
-            env.compact_threshold = 64
+            env.compact_threshold = 2 if any(getattr(m, "hierarchical", False) for m in models) else 64
         env._worker_owns_state = True
         active[number] = (env, env.reset(args.seed + number), opp, learner)
 
@@ -146,17 +146,24 @@ def play(first, assignments, args, logging, slot=None):
             else:
                 contexts = torch.stack([v[0] for v in parts])
                 moves = torch.cat([v[1] for v in parts])
-            if any(layouts):
+            compact = any(layouts) and getattr(model, "hierarchical", False)
+            if any(layouts) and not compact:
                 from fusion_rows import expand
                 moves = torch.cat([torch.from_numpy(expand(m.numpy(), layout))
                                    for (_, m), layout in zip(parts, layouts)])
             scorer = _scorers[key]
-            logits = (scorer(contexts,moves,sizes) if scorer is not None
-                      else scores(model, contexts, moves, sizes))
-            if key and args.opponent_action == "argmax":
-                choices = cr.greedy(logits, sizes)
+            if compact:
+                from split_logits import _project
+                from fusion_policy import select
+                logits = _project(model, contexts, moves, stored, None)
+                choices = select(logits, stored, layouts, key and args.opponent_action == "argmax")
             else:
-                choices = cr.sample(logits, sizes, mode)
+                logits = (scorer(contexts,moves,sizes) if scorer is not None
+                          else scores(model, contexts, moves, sizes))
+                if key and args.opponent_action == "argmax":
+                    choices = cr.greedy(logits, sizes)
+                else:
+                    choices = cr.sample(logits, sizes, mode)
             if key == 0:
                 decisions = [(n, t.player, size, layout) for n, t, size, layout
                              in zip(numbers, states, stored, layouts)]

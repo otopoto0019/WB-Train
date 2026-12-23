@@ -183,7 +183,10 @@ class NativeWorkerEnv(NativeEnv):
         if not self._done and frame.count > 1:
             count, encode = frame.count, lib.wb_features
             layout = ()
-            if count >= getattr(self, "compact_threshold", float("inf")) and hasattr(lib, "wb_layout"):
+            threshold = getattr(self, "compact_threshold", 1 << 30)
+            if frame.player in getattr(self, "compact_seats", ()):
+                threshold = 2
+            if count >= threshold and hasattr(lib, "wb_layout"):
                 sizes = (ct.c_uint8 * 9)()
                 count = lib.wb_layout(self._handle, sizes)
                 layout = tuple(n for n in sizes if n)

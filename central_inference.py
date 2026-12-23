@@ -26,7 +26,7 @@ def enabled():
 
 def layout(model):
     if hasattr(model, "card_embedding"):
-        return model.input_width, True
+        return (model.input_width, True, True) if getattr(model, "hierarchical", False) else (model.input_width, True)
     return model.net[0].in_features, False
 
 
@@ -47,18 +47,30 @@ def decide(groups, policies, args, start, history, summary):
     for key in sorted(groups):
         parts = groups[key]
         meta = [(worker, *decision) for worker, decisions, _ in parts for decision in decisions]
-        sizes = [m[-1] for m in meta]
+        sizes = [m[3] for m in meta]
+        layouts = [m[4] if len(m)>4 else () for m in meta]
+        meta = [m[:4] for m in meta]
         packed = rw.PackedRows(*(np.concatenate(arrays) for arrays in zip(*(p[2] for p in parts))))
-        logits = predict(policies[key], packed, sizes)
-        if key and args.opponent_action == "argmax":
-            choices = cr.greedy(logits, sizes)
+        if any(layouts):
+            from split_logits import _project
+            from fusion_policy import select
+            model = policies[key]
+            device = next(model.parameters()).device
+            c, m = (torch.from_numpy(a).to(device) for a in packed)
+            logits = _project(model, c, m, sizes, None).cpu()
+            choices = select(logits, sizes, layouts, key and args.opponent_action == "argmax")
         else:
+            logits = predict(policies[key], packed, sizes)
+        if not any(layouts) and key and args.opponent_action == "argmax":
+            choices = cr.greedy(logits, sizes)
+        elif not any(layouts):
             choices = cr.sample(logits, sizes, mode)
         for (worker, number, seat, _), choice in zip(meta, choices):
             commands[worker][number] = choice
         if key:
             continue
-        for row, (_, number, seat, _), choice in zip(compact_rows.views(packed, sizes), meta, choices):
+        for row, (_, number, seat, _), choice, layout in zip(compact_rows.views(packed, sizes), meta, choices, layouts):
+            row.layout = layout
             history.append((row, number-start, seat, choice))
         if summary is not None:
             for size, h in zip(sizes, cr.reference(logits, sizes).entropy().tolist()):

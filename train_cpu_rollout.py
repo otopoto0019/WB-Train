@@ -20,11 +20,17 @@ def init_worker(policy, transfer=None):
     _transfer = transfer
     torch.set_num_threads(1)
     cpu_policy = policy.eval()
+    if getattr(policy, "hierarchical", False):
+        import opponent_pool
+        opponent_pool.init_worker([policy], transfer)
     _scorer = cpu_features.make_scorer(policy) if hasattr(policy,"card_embedding") else None
 
 
 @torch.no_grad()
 def play(first, stop, args, logging, slot=None):
+    if getattr(cpu_policy, "hierarchical", False) and not logging:
+        import opponent_pool
+        return opponent_pool.play(first, [(-1, -1)]*(stop-first), args, False, slot)
     torch.manual_seed(args.seed + first)
     emb = hasattr(cpu_policy, "card_embedding")
     if emb and _scorer is None:

@@ -347,11 +347,19 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
     contexts = None
     if isinstance(rows[0], compact_rows.CompactRow):
         sizes = [len(r) for r in rows]
-        contexts, moves = compact_rows.tensors(rows, device)
-        metadata = group_metadata(moves, sizes)
-        with training_precision(device):
-            logits = split_logits(model, contexts, moves, sizes, groups=metadata[2]).float()
-        dist = TrainingScores(logits, sizes, metadata)
+        compact = getattr(model, "hierarchical", False) and any(r.layout for r in rows)
+        contexts, moves = compact_rows.tensors(rows, device, compact=compact)
+        if compact:
+            from split_logits import _project
+            from fusion_policy import CompactDistribution
+            with training_precision(device):
+                logits = _project(model, contexts, moves, [len(r.moves) for r in rows], None)
+            dist = CompactDistribution(logits.float(), rows, choices)
+        else:
+            metadata = group_metadata(moves, sizes)
+            with training_precision(device):
+                logits = split_logits(model, contexts, moves, sizes, groups=metadata[2]).float()
+            dist = TrainingScores(logits, sizes, metadata)
     else:
         dist = distribution(model, rows, device)
     rewards = torch.tensor(

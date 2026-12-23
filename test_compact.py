@@ -1,0 +1,50 @@
+import unittest
+import torch
+import numpy as np
+from compact_rows import CompactRow
+from fusion_policy import CompactDistribution, rank, unrank, select
+from fusion_rows import expand
+from train_policy import EmbeddingPolicy
+from split_logits import _project
+
+
+class CompactTest(unittest.TestCase):
+    def test_ranks(self):
+        for n in range(1, 9):
+            for i in range(2**n-1):
+                self.assertEqual(rank(n, unrank(n, i)), i)
+
+    def test_joint(self):
+        torch.manual_seed(7)
+        model = EmbeddingPolicy(1288)
+        model.hierarchical = True
+        rows = []
+        for layout in [(8,), (1, 3), (), (2, 2)]:
+            m = np.zeros((sum(layout)+3,148),np.float32)
+            j = 1
+            for source, n in enumerate(layout):
+                for i in range(n):
+                    m[j,5] = 1
+                    m[j,10:14] = np.log1p([1, source, 1, i])
+                    m[j,112] = i+1
+                    j += 1
+            r = CompactRow(np.zeros(1140,np.float32),m)
+            r.layout = layout
+            rows.append(r)
+        sizes = [len(r.moves) for r in rows]
+        logits = torch.randn(sum(sizes), requires_grad=True)
+        dense = []
+        for row, x in zip(rows, logits.split(sizes)):
+            m = torch.from_numpy(expand(row.moves,row.layout))
+            dense.append(model.hierarchical_scores(m, torch.zeros(len(m),dtype=torch.long),1,lambda mask:x))
+        choices = [222, 1, 2, 7]
+        dist = CompactDistribution(logits,rows,choices)
+        ref = [torch.distributions.Categorical(logits=x) for x in dense]
+        lp = torch.stack([d.logits[i] for d,i in zip(ref,choices)])
+        entropy = torch.stack([d.entropy() for d in ref])
+        torch.testing.assert_close(dist.logp, lp)
+        torch.testing.assert_close(dist.entropy, entropy)
+        a,b = [torch.autograd.grad(x.sum(),logits)[0] for x in (lp+entropy,dist.logp+dist.entropy)]
+        torch.testing.assert_close(a,b)
+        self.assertEqual(select(logits.detach(), sizes,[r.layout for r in rows],True),
+                         [int(x.argmax()) for x in dense])

@@ -54,7 +54,7 @@ def begin_mixed(start, matches, args, specs, logging):
     games = {}
     layouts = specs
     assignments = dict(enumerate(matches, start))
-    direct = all(spec == (1288, True) for spec in specs)
+    direct = all(spec[:2] == (1288, True) for spec in specs)
     decks = cpu_rollout.decks(args.p1, args.p2)
     for number, (opp, learner) in assignments.items():
         if logging:
@@ -67,6 +67,9 @@ def begin_mixed(start, matches, args, specs, logging):
             cls = rollout_class(direct)
             env = cls(args.p1, args.p2, _decks=decks)
 
+        if direct and not logging:
+            env.compact_seats = tuple(seat for seat in range(2)
+                                      if specs[0 if opp < 0 or learner == seat else opp+1][2:])
         env._worker_owns_state = True
         games[number] = (env, env.reset(args.seed + number))
 
@@ -104,9 +107,11 @@ def advance_mixed(choices):
         games[number] = (env, state)
         opp, learner = assignments[number]
         key = 0 if opp < 0 or learner == state.player else opp+1
-        context, moves = inputs(state, *layouts[key])
+        context, moves = inputs(state, *layouts[key][:2])
         decisions, contexts, matrices = groups.setdefault(key, ([], [], []))
-        decisions.append((number, state.player, len(moves)))
+        layout = getattr(state.observation, "layout", ())
+        decision = (number, state.player, len(moves))
+        decisions.append((*decision, layout) if layout else decision)
         contexts.append(context)
         matrices.append(moves)
 
