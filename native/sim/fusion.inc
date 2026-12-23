@@ -15,51 +15,63 @@ V fusion_accepts(V i, V c) {
     return V(true);
 }
 
-V fusion__choices(V j, V materials) {
-    V ks, n;
-    return as_list(([&]() {
-        V tmp1 = seq();
-        {
-            for (V n : wb::live(range(V(1), (length(materials) + V(1))))) {
-                {
-                    for (V ks : wb::live(combinations(materials, n))) {
-                        tmp1.append((seq({"fuse", j}) + ks));
-                    }
+// Keep the public ordering: source, material count, lexicographic hand positions.
+struct FusionChoice {
+    int source;
+    uint16_t mask;
+
+    template<class F> void each_slot(F emit) const {
+        emit(source);
+        for (unsigned bits = mask, k = 0; bits; bits >>= 1, ++k)
+            if (bits & 1u)
+                emit(int(k));
+    }
+
+    V action() const {
+        V a = seq({"fuse"});
+        each_slot([&](int slot) { a.append(slot); });
+        return a;
+    }
+};
+std::vector<FusionChoice> fusions;
+
+static const std::vector<uint16_t> &fusion_masks(unsigned allowed) {
+    // At most 9 hand positions. Build once, shared read-only by all games.
+    static const auto table = [] {
+        std::array<std::vector<uint16_t>, 512> result;
+        for (unsigned pool = 1; pool < result.size(); ++pool) {
+            auto choose = [&](auto &self, int start, int left, unsigned mask) -> void {
+                if (!left) {
+                    result[pool].push_back(uint16_t(mask));
+                    return;
                 }
-            }
+                for (int k = start; k <= 9 - left; ++k)
+                    if (pool & (1u << k))
+                        self(self, k + 1, left - 1, mask | (1u << k));
+            };
+            for (int size = 1; size <= 9; ++size)
+                choose(choose, 0, size, 0);
         }
-        return tmp1;
-    }()));
-    return {};
+        return result;
+    }();
+    return table.at(allowed);
 }
 
-V fusion_moves(V p) {
-    V c, i, j, k, materials;
-    V yielded = seq();
-    {
-        for (V tmp7 : wb::live(enumerate(p.at("hand")))) {
-            j = tmp7.at(0);
-            i = tmp7.at(1);
-            if ((!(FUSIBLE).has(i) || (i.get(V("fusion_turn"), V()) == p.at("turn")))) {
-                continue;
-            }
-            materials = ([&]() {
-                V tmp1 = seq();
-                {
-                    for (V tmp4 : wb::live(enumerate(p.at("hand")))) {
-                        V k = tmp4.at(0);
-                        V c = tmp4.at(1);
-                        if (((k != j) && fusion_accepts(i, c))) {
-                            tmp1.append(k);
-                        }
-                    }
-                }
-                return tmp1;
-            }());
-            yielded.extend(fusion__choices(j, as_list(materials)));
-        }
+void collect_fusions(V p) {
+    const auto &hand = p.at("hand").data->seq;
+    if (hand.size() > 9)
+        throw std::invalid_argument("hand exceeds nine slots");
+    for (int j = 0; j < int(hand.size()); ++j) {
+        V card = hand[j];
+        if (!FUSIBLE.has(card) || card.get(V("fusion_turn"), V()) == p.at("turn"))
+            continue;
+        unsigned allowed = 0;
+        for (int k = 0; k < int(hand.size()); ++k)
+            if (k != j && fusion_accepts(card, hand[k]))
+                allowed |= 1u << k;
+        for (auto mask : fusion_masks(allowed))
+            fusions.push_back({j, mask});
     }
-    return yielded;
 }
 
 V fusion_apply(V g, V p, V q, V j, V ks) {

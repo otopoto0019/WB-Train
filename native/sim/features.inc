@@ -142,6 +142,19 @@ void features(float *context, float *rows) {
     for (auto &a : actions.data->seq) {
         float *row = rows;
         rows += move_width;
+        // Fusion rows follow end. No V lists or per-candidate label lookups.
+        if (&a == &actions.data->seq.front()) {
+            for (const auto &choice : fusions) {
+                rows[Fuse] = 1;
+                int slot = 0;
+                choice.each_slot([&](int j) {
+                    rows[10 + 2 * slot] = scale(1);
+                    rows[11 + 2 * slot] = scale(j);
+                    table[Hand].at(j).put(rows, slot++);
+                });
+                rows += move_width;
+            }
+        }
         if (a.size() > 10)
             throw std::invalid_argument("too many arguments");
         int op = index_of(operations, a.at(0));
@@ -159,9 +172,9 @@ void features(float *context, float *rows) {
         }
         if (a.size() == 1)
             continue;
-        if (op == Replace || op == Fuse) {
+        if (op == Replace) {
             for (int k = 1; k < a.size(); ++k)
-                table[Hand].at(a.at(k).number()).put(row, op == Replace ? k : k - 1);
+                table[Hand].at(a.at(k).number()).put(row, k);
             continue;
         }
         int j = a.at(1).number(), zone = (op == Play || op == Alternative) ? Hand

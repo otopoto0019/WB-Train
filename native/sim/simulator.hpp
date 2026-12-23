@@ -93,6 +93,7 @@ class Simulator {
     V player(int index) const { return game.at("players").at(index); }
     int seat() const { return mulligan < 2 ? mulligan : game.at("active").number(); }
     void legal() {
+        fusions.clear();
         if (mulligan == 2) {
             actions = Game_moves(game);
             return;
@@ -173,11 +174,27 @@ class Simulator {
     int actor() const {return seat();}
     int winner() const {return done()?game.at("winner").number():-1;}
     bool done() const { return game.at("winner").kind != V::Nil; }
-    int count() const { return actions.size(); }
+    // Logical actions are [end, fusion masks..., other moves...].
+    int count() const { return actions.size() + int(fusions.size()); }
+    V action_at(int index) const {
+        if (!index || fusions.empty())
+            return actions.at(index);
+        if (index <= int(fusions.size()))
+            return fusions[index - 1].action();
+        return actions.at(index - int(fusions.size()));
+    }
+    V public_actions() const {
+        if (fusions.empty())
+            return actions;
+        V all = seq();
+        for (int i = 0; i < count(); ++i)
+            all.append(action_at(i));
+        return all;
+    }
     void step(int index) {
         if (done() || index < 0 || index >= count())
             throw std::invalid_argument("invalid action index");
-        V move = actions.at(index), op = move.at(0);
+        V move = action_at(index), op = move.at(0);
         int actor = seat();
         if (mulligan < 2) {
             Game_replace(game, player(actor), move.slice(1));
@@ -226,7 +243,7 @@ class Simulator {
                       {"hand", hand}});
         int reward = !done() ? 0 : game.at("winner") == 0 ? 1 : -1;
         return dict({{"player", actor},
-                     {"actions", actions},
+                     {"actions", public_actions()},
                      {"observation", obs},
                      {"done", done()},
                      {"winner", game.at("winner")},

@@ -360,7 +360,8 @@ V Game_moves(V self) {
         {self.at("players").at(self.at("active")), self.at("players").at((V(1) - self.at("active")))});
     p = tmp1.at(0);
     q = tmp1.at(1);
-    out = (seq({seq({"end"})}) + fusion_moves(p));
+    out = seq({seq({"end"})});
+    collect_fusions(p);
     {
         for (V tmp11 : wb::live(enumerate(p.at("amulets")))) {
             j = tmp11.at(0);
