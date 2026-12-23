@@ -1,0 +1,37 @@
+# WB Train · Rev17 学習単独版
+
+Rev17の学習側はRev14一式から変更がないため、その学習実装を使用。Advisor、画像認識、過去の検証素材は不要です。engine/ はカード効果です。既存の入力スキーマ算出に使う5ファイルは維持しています。
+
+## 最初に読む部分
+
+Python標準ライブラリだけで必要箇所を行番号付きで表示できます。表示内容は抜粋です。編集は表示された元ファイルに行います。
+
+|コマンド|対象|
+|---|---|
+|python focus.py model|方策、Embedding、価値ネットワーク|
+|python focus.py input|特徴量生成と候補手|
+|python focus.py loss|バッチ損失、逆伝播、クリップ|
+|python focus.py pool|混合学習の割り当て、収集|
+|python focus.py cpu|CPU推論と第1層分割|
+
+python focus.py model --export wb_model.py でPyTorchのみで動くモデル定義を新規出力します。単体版の変更は本体へ自動反映されません。語彙サイズは配布時625（padding込み）。カード集合や入力構造を変更したら再出力し、python -m unittest test_model で確認してください。
+
+## 実行
+
+展開してこのディレクトリへ移動します。既存のPyTorch環境を利用できます。新規環境なら python -m pip install -r requirements.txt を実行します。CUDA利用時は利用中のGPUに対応したPyTorch環境が必要です。
+
+CPUで少数局を試す例です。出力には未使用の名前を指定してください。
+
+```powershell
+python train_policy.py --games 4 --seed 5 --card-embedding --value-baseline --candidate-features h2 --depth 3 --output pt/test.pt
+python compare.py pt/test.pt pt/policy1000000_I_G_3l.pt --pairs 2
+python train_pool.py --device cpu --workers 2 --games 4 --batch-size 2 --depth 3 --self-rate 0.75 --output pt/mix_test.pt
+```
+
+普段の設定に近い混合学習例です。train_pool.py の既定の固定相手2本を同梱しています。--opponents で差し替えられます。
+
+```powershell
+python train_pool.py --device cuda --workers 6 --games 500000 --batch-size 32 --train-chunk 512 --depth 3 --self-rate 0.75 --output pt/run01.pt
+```
+
+--load は方策と保存済みの価値重みを復元し、Adamを新規作成します。深さ、入力形式などを保存時に合わせてください。単一モデルのCPU対戦・GPU更新には train_cpu_rollout.py --device cuda を使用できます。入力監査の出力は維持し、Advisor画面との照合用CLIは除外しました。既存の学習CLI引数の変更はありません。

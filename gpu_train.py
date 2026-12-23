@@ -1,0 +1,605 @@
+"""複数局の採点をまとめ、終局後に小分けで勾配を計算する。"""
+import csv
+import gc
+import time
+import math
+import os
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import ExitStack
+from io import StringIO
+from itertools import accumulate
+from multiprocessing import get_context
+from time import perf_counter
+
+import torch
+import compact_rows
+from torch.distributions import Categorical
+from torch.nn.utils.rnn import pad_sequence
+
+import rollout_workers
+from parallel_train import TOTALS, PAIRS, merge_stats
+from play_log import LoggedEnv
+from rl_api import ShadowverseEnv
+from train_policy import policy_inputs
+
+
+def flat_log_probs(scores, sizes, choices):
+    # 各局面の候補を連続して並べてある。選択手の番号は局面内で0始まり。
+    starts = list(accumulate(sizes, initial=0))[:-1]
+    offsets = choices.new_tensor(starts)
+    lengths = choices.new_tensor(sizes)
+    groups = torch.repeat_interleave(
+        torch.arange(len(sizes), device=scores.device), lengths,
+        output_size=scores.numel(),
+    )
+    # 最大値は数値安定化のための定数。最大値経由の勾配は不要。
+    maxima = scores.new_full((len(sizes),), -float("inf"))
+    maxima.scatter_reduce_(0, groups, scores.detach(), reduce="amax")
+    shifted = scores - maxima[groups]
+    sums = scores.new_zeros(len(sizes)).scatter_add_(0, groups, shifted.exp())
+    return shifted[offsets + choices] - sums.log()
+
+
+def flat_log_probs_and_entropy(scores, sizes, choices):
+    """
+    パディングなしで以下を同時に計算する。
+
+    log_probs:
+        選択した行動の対数確率
+
+    entropy:
+        各局面のエントロピー
+
+    normalized_entropy:
+        各局面の正規化エントロピー
+    """
+
+    starts = list(accumulate(sizes, initial=0))[:-1]
+
+    offsets = choices.new_tensor(starts)
+    lengths = choices.new_tensor(sizes)
+
+    # 各合法手がどの局面に属するかを表す。
+    groups = torch.repeat_interleave(
+        torch.arange(len(sizes), device=scores.device),
+        lengths,
+        output_size=scores.numel(),
+    )
+
+    # Softmaxのオーバーフローを防止する。
+    maxima = scores.new_full(
+        (len(sizes),),
+        -float("inf"),
+    )
+
+    maxima.scatter_reduce_(
+        0,
+        groups,
+        scores.detach(),
+        reduce="amax",
+    )
+
+    shifted = scores - maxima[groups]
+
+    exp_scores = shifted.exp()
+
+    # 局面ごとに exp(score) の総和を求める。
+    sums = scores.new_zeros(len(sizes)).scatter_add_(
+        0,
+        groups,
+        exp_scores,
+    )
+
+    log_sums = sums.log()
+
+    # 全合法手の対数確率
+    all_log_probs = shifted - log_sums[groups]
+
+    # 全合法手の選択確率
+    probs = exp_scores / sums[groups]
+
+    # 実際に選択された行動の対数確率
+    log_probs = all_log_probs[offsets + choices]
+
+    # H = -Σ p log(p)
+    entropy = scores.new_zeros(len(sizes)).scatter_add_(
+        0,
+        groups,
+        -(probs * all_log_probs),
+    )
+
+    # H_norm = H / log(N)
+    # 合法手が1種類の場合はエントロピーを0とする。
+    max_entropy = lengths.clamp_min(2).to(
+        dtype=scores.dtype
+    ).log()
+
+    normalized_entropy = entropy / max_entropy
+
+    return log_probs, entropy, normalized_entropy
+
+
+class TrainingScores:
+    """
+    パディングなしで方策勾配と
+    エントロピー正則化を計算する。
+    """
+
+    def __init__(self, scores, sizes):
+        self.scores = scores
+        self.sizes = sizes
+
+    def log_prob(self, choices):
+        # 従来の高速計算
+        return flat_log_probs(
+            self.scores,
+            self.sizes,
+            choices,
+        )
+
+    def log_prob_and_entropy(self, choices):
+        # エントロピー正則化を使用する場合
+        return flat_log_probs_and_entropy(
+            self.scores,
+            self.sizes,
+            choices,
+        )
+
+
+def distribution(model, rows, device):
+    sizes = [len(row) for row in rows]
+    logits = model(torch.cat(rows).to(device))
+    if torch.is_grad_enabled():
+        return TrainingScores(logits, sizes)
+    padded = pad_sequence(logits.split(sizes), batch_first=True, padding_value=-math.inf)
+    return Categorical(logits=padded, validate_args=False)
+
+
+def train_gpu(args, model, optimizer, summary, stream, clip_stats):
+    with ExitStack() as stack:
+        pools = []
+        if args.workers > 1:
+            for _ in range(min(args.workers, args.batch_size, args.games)):
+                pool = ProcessPoolExecutor(1, mp_context=get_context("spawn"),
+                                           initializer=torch.set_num_threads, initargs=(1,))
+                pools.append(stack.enter_context(pool))
+        _train(args, model, optimizer, summary, stream, clip_stats, pools)
+
+
+def parallel_rollout(args, model, start, count, pools, stream, summary):
+    workers = min(count, len(pools))
+    embedding = hasattr(model, "card_embedding")
+    width = model.input_width if embedding else model.net[0].in_features
+    device = next(model.parameters()).device
+    pending = {}
+    for w in range(workers):
+        first = start + count * w // workers
+        stop = start + count * (w + 1) // workers
+        pending[w] = pools[w].submit(rollout_workers.begin_batch, first, stop,
+                                     args, width, embedding, bool(stream))
+    history, results = [], {}
+    while pending:
+        rows, metadata = [], []
+        for w, future in pending.items():
+            decisions, matrix, finished = future.result()
+            for number, rewards, log, stats in finished:
+                results[number] = (rewards, log, stats)
+            if decisions:
+                rows.extend(matrix.unpack([d[2] for d in decisions]))
+                metadata.extend((w, number, seat) for number, seat, size in decisions)
+        pending = {}
+        if rows:
+            dist = distribution(model, rows, device)
+            choices = dist.sample().tolist()
+            if stream:
+                for h, row in zip(dist.entropy().tolist(), rows):
+                    summary.entropy_total += h
+                    summary.normalized_entropy_total += h / math.log(len(row))
+                    summary.entropy_count += 1
+            commands = {}
+            for row, (w, number, seat), choice in zip(rows, metadata, choices):
+                history.append((row, number - start, seat, choice))
+                commands.setdefault(w, {})[number] = choice
+            pending = {w: pools[w].submit(rollout_workers.advance, moves)
+                       for w, moves in commands.items()}
+    rewards = []
+    for number in range(start, start + count):
+        reward, log, stats = results[number]
+        rewards.append(reward)
+        if stream:
+            stream.write(log)
+            merge_stats(summary, stats)
+    return history, rewards
+
+
+def _setting(key, default):
+    value = int(os.environ.get(key, str(default)))
+    if value < 0:
+        raise ValueError(f"{key} は0以上で指定してください")
+    return value
+
+
+def _chunks(history, limit, max_rows):
+    """局面内の全合法手を一緒に処理する。単独で上限を超える局面はそのまま。"""
+    for offset in range(0, len(history), limit):
+        part = history[offset:offset + limit]
+        if not max_rows:
+            yield part
+            continue
+        first = total = 0
+        for i, decision in enumerate(part):
+            size = len(decision[0])
+            if i > first and total + size > max_rows:
+                yield part[first:i]
+                first = i
+                total = 0
+            total += size
+        yield part[first:]
+
+
+class _Monitor:
+    """バッチ終了後の同じ位置で測定し、CPU上の数値だけを書き出す。"""
+    def __init__(self, args, device):
+        from pathlib import Path
+        from tempfile import mkdtemp
+
+        self.device = device
+        self.cuda = device.type == "cuda"
+        self.interval = _setting("WB_VRAM_EVERY", 4)
+        self.trim = _setting("WB_TRIM_MIB", 1536)
+        self.probe = _setting("WB_PROBE_GAMES", 8192)
+        self.save = _setting("WB_SAVE_GAMES", 100000)
+        self.rows = self.retries = self.games = 0
+        self.directory = None
+        self.csv = None
+        if hasattr(args, "output") and (self.interval or self.save):
+            path = Path(args.output)
+            path.parent.mkdir(exist_ok=True, parents=True)
+            self.directory = Path(mkdtemp(prefix=path.stem + "_run_", dir=path.parent))
+            self.csv = self.directory / "memory.csv"
+            print(f"計測・中間保存先 {self.directory}   PID={os.getpid()}", flush=True)
+        if self.interval and self.cuda:
+            torch.cuda.reset_peak_memory_stats(device)
+            self.retries = torch.cuda.memory_stats(device).get("num_alloc_retries", 0)
+        self.at = perf_counter()
+
+    @staticmethod
+    def crossed(prev, games, interval):
+        return interval > 0 and games // interval > prev // interval
+
+    def checkpoint(self, model, games):
+        # 既存の --load / compare.py と同じ形式。書きかけのファイルは公開しない。
+        from train_policy import save_policy
+        width = model.input_width if hasattr(model, "card_embedding") else model.net[0].in_features
+        dest = self.directory / f"weights_{games:08d}.pt"
+        temp = dest.with_suffix(".part")
+        try:
+            save_policy(model, width, temp)
+            os.replace(temp, dest)
+        except (OSError, RuntimeError) as exc:
+            print(f"警告: 中間保存に失敗 {dest} {exc}", flush=True)
+        else:
+            print(f"中間保存 {dest}", flush=True)
+
+    def report(self, step, prev, games, last, model):
+        if self.directory and self.crossed(prev, games, self.save) and not last:
+            self.checkpoint(model, games)
+        probe = self.cuda and self.crossed(prev, games, self.probe)
+        if not self.interval or (step != 1 and step % self.interval and not probe and not last):
+            return ""
+        now = perf_counter()
+        speed = (games - self.games) / max(1e-9, now - self.at)
+        self.at, self.games = now, games
+        data = dict(time_local=time.strftime("%Y-%m-%d %H:%M:%S"), pid=os.getpid(),
+                    games=games, updates=step, recent_games_s=round(speed, 3),
+                    max_rows=self.rows)
+        msg = f" | 直近={speed:.2f} 局/秒"
+        self.rows = 0
+        if self.cuda:
+            dev = self.device
+            mib = 1024 ** 2
+            stats = torch.cuda.memory_stats(dev)
+            live = torch.cuda.memory_allocated(dev) / mib
+            reserved = torch.cuda.memory_reserved(dev) / mib
+            peak = torch.cuda.max_memory_allocated(dev) / mib
+            split = stats.get("inactive_split_bytes.all.current", 0) / mib
+            retries = stats.get("num_alloc_retries", 0)
+            data.update(allocated_MiB=round(live, 3), reserved_MiB=round(reserved, 3),
+                        peak_MiB=round(peak, 3), split_MiB=round(split, 3),
+                        live_blocks=stats.get("allocation.all.current", ""),
+                        retries=retries-self.retries, after_gc_MiB="", after_trim_MiB="")
+            msg += (f" | VRAM pid={os.getpid()} games={games} MiB allocated={live:.3f}"
+                    f" reserved={reserved:.1f} peak={peak:.1f} split={split:.1f}"
+                    f" retries={retries-self.retries} max_rows={data['max_rows']}")
+            if probe:
+                gc.collect()
+                data["after_gc_MiB"] = round(torch.cuda.memory_allocated(dev) / mib, 3)
+                msg += f" after_gc={data['after_gc_MiB']}"
+            if probe or (self.trim and reserved - live >= self.trim):
+                with torch.cuda.device(dev):
+                    torch.cuda.empty_cache()
+                data["after_trim_MiB"] = round(torch.cuda.memory_reserved(dev) / mib, 3)
+                msg += f" after_trim={data['after_trim_MiB']}"
+            torch.cuda.reset_peak_memory_stats(dev)
+            self.retries = retries
+        if self.csv is not None:
+            try:
+                with self.csv.open("a", encoding="utf-8", newline="") as f:
+                    writer = csv.DictWriter(f, fieldnames=list(data))
+                    if f.tell() == 0:
+                        writer.writeheader()
+                    writer.writerow(data)
+            except OSError as exc:
+                print(f"警告: CSV書き込み失敗 {self.csv} {exc}", flush=True)
+        return msg
+
+
+def _backward_chunk(model, device, decisions, final_rewards, count,
+                    entropy_enabled, used_entropy_coef, batch_entropy_sum):
+    # チャンク単位で一時テンソルの参照を手放す。勾配はバッチ全体で累積する。
+    entropy_count = 0
+    rows, games, seats, choices = zip(*decisions)
+    contexts = None
+    if isinstance(rows[0], compact_rows.CompactRow):
+        sizes = [len(r) for r in rows]
+        matrix, contexts = compact_rows.assemble(rows, sizes, device)
+        dist = TrainingScores(model(matrix), sizes)
+        del matrix
+    else:
+        dist = distribution(model, rows, device)
+    rewards = torch.tensor(
+        [
+            final_rewards[i][s]
+            for i, s in zip(games, seats)
+        ],
+        device=device,
+        dtype=torch.float32,
+    )
+    advantage = rewards
+    loss = 0
+    # 価値関数ありの場合
+    if hasattr(model, "value_net"):
+        if contexts is None:
+            contexts = torch.stack([r[0, :model.context_width] for r in rows])
+        elif contexts.shape[1] != model.context_width:
+            raise ValueError("価値モデルと局面の入力幅が異なります")
+        values = model.value_net(
+            contexts.to(device)
+        ).flatten()
+        # 方策損失から価値関数への逆伝播を防ぐ。
+        advantage = rewards - values.detach()
+        # 価値関数の損失
+        loss = 0.5 * (
+            values - rewards
+        ).square().sum()
+    choices_tensor = torch.tensor(
+        choices,
+        device=device,
+        dtype=torch.long,
+    )
+    # エントロピー正則化あり
+    if entropy_enabled:
+        (
+            log_probs,
+            entropy,
+            normalized_entropy,
+        ) = dist.log_prob_and_entropy(
+            choices_tensor
+        )
+        # 方策損失
+        policy_loss = -(
+            log_probs * advantage
+        ).sum()
+        # エントロピー正則化項
+        # エントロピーが大きいほど損失が小さくなる。
+        entropy_loss = -(
+            used_entropy_coef
+            * normalized_entropy.sum()
+        )
+        loss = (
+            loss
+            + policy_loss
+            + entropy_loss
+        )
+        # 統計計測用。
+        # 計算グラフを保持しないようにdetachする。
+        batch_entropy_sum += (
+            normalized_entropy.detach().sum()
+        )
+        entropy_count = sum(size > 1 for size in dist.sizes)
+    # エントロピー正則化なし
+    else:
+        log_probs = dist.log_prob(
+            choices_tensor
+        )
+        loss = loss - (
+            log_probs * advantage
+        ).sum()
+    # チャンク間で勾配を累積する。
+    # 従来どおりバッチ内の対局数で正規化する。
+    (loss / count).backward()
+    return entropy_count, sum(dist.sizes)
+
+
+def _train(args, model, optimizer, summary, stream, clip_stats, pools, *, rollout=None):
+    if rollout is None:
+        rollout = parallel_rollout
+    device = next(model.parameters()).device
+    max_rows = _setting("WB_MAX_ROWS", 0)
+    vram = _Monitor(args, device)
+    if vram.interval or max_rows:
+        print(f"VRAM 計測間隔={vram.interval}更新, 学習候補行上限={max_rows or 'なし'}, "
+              f"定期診断={vram.probe}局, 中間保存={vram.save}局, 追加の解放閾値={vram.trim or 'なし'} MiB")
+    started = perf_counter()
+
+    # エントロピー正則化の初期設定
+    entropy_coef = args.entropy_coef
+    target_entropy = args.target_entropy
+    entropy_lr = args.entropy_lr
+    entropy_min = args.entropy_min
+    entropy_max = args.entropy_max
+
+    adaptive_entropy = target_entropy is not None
+
+    if not math.isfinite(entropy_coef) or entropy_coef < 0:
+        raise ValueError("entropy-coef must be finite and >= 0")
+
+    if adaptive_entropy:
+        if not 0.0 <= target_entropy <= 1.0:
+            raise ValueError("target-entropy must be between 0 and 1")
+
+        if not math.isfinite(entropy_lr) or entropy_lr <= 0:
+            raise ValueError("entropy-lr must be finite and > 0")
+
+        if not 0 < entropy_min <= entropy_coef <= entropy_max < math.inf:
+            raise ValueError(
+                "entropy-min <= entropy-coef <= entropy-max "
+                "and all coefficients must be positive and finite"
+            )
+    entropy_enabled = entropy_coef > 0.0
+
+    for start in range(0, args.games, args.batch_size):
+        begin = perf_counter()
+        count = min(args.batch_size, args.games - start)
+        if pools:
+            with torch.no_grad():
+                history, final_rewards = rollout(args, model, start, count, pools, stream, summary)
+        else:
+            envs = []
+            states = []
+            history = []
+            for i in range(count):
+                if stream:
+                    env = LoggedEnv(args.p1, args.p2, StringIO())
+                    env.game_number = start + i
+                else:
+                    env = ShadowverseEnv(args.p1, args.p2)
+                envs.append(env)
+                states.append(env.reset(args.seed + start + i))
+
+            with torch.no_grad():
+                while True:
+                    ids, rows = [], []
+                    for i, env in enumerate(envs):
+                        state = states[i]
+                        while not state.done and len(state.actions) == 1:
+                            state = env.step(0)
+                        states[i] = state
+                        if not state.done:
+                            ids.append(i)
+                            rows.append(policy_inputs(state, model))
+                    if not ids:
+                        break
+                    dist = distribution(model, rows, device)
+                    choices = dist.sample().tolist()
+                    entropy = dist.entropy().tolist() if stream else None
+                    for j, (i, row, choice) in enumerate(zip(ids, rows, choices)):
+                        history.append((row, i, states[i].player, choice))
+                        if stream:
+                            envs[i].entropy_total += entropy[j]
+                            envs[i].normalized_entropy_total += entropy[j] / math.log(len(row))
+                            envs[i].entropy_count += 1
+                        states[i] = envs[i].step(choice)
+                    del dist
+
+            final_rewards = [state.rewards for state in states]
+        optimizer.zero_grad(set_to_none=True)
+        # このバッチの正規化エントロピーをGPU上で集計する。
+        batch_entropy_sum = torch.zeros(
+            (),
+            device=device,
+        )
+        batch_entropy_count = 0
+        mean_entropy = None
+        # 今回のバッチで実際に使用する係数
+        used_entropy_coef = entropy_coef
+        for decisions in _chunks(history, args.train_chunk, max_rows):
+            num_entropy, num_rows = _backward_chunk(
+                model, device, decisions, final_rewards, count,
+                entropy_enabled, used_entropy_coef, batch_entropy_sum,
+            )
+            batch_entropy_count += num_entropy
+            vram.rows = max(vram.rows, num_rows)
+        if history:
+            if clip_stats:
+                clip_stats.record(model)
+            # 方策ネットワークのパラメータ
+            policy_params = list(
+                model.net.parameters()
+            )
+            # Card Embeddingもクリッピング対象に含める
+            if hasattr(model, "card_embedding"):
+                policy_params.extend(
+                    model.card_embedding.parameters()
+                )
+            # 重複したパラメータを除外
+            policy_params = list({id(p): p for p in policy_params}.values())
+            # 方策の勾配クリッピング
+            torch.nn.utils.clip_grad_norm_(
+                policy_params,
+                max_norm=args.policy_clip,
+                error_if_nonfinite=True,
+            )
+            # 価値関数の勾配クリッピング
+            if hasattr(model, "value_net"):
+                torch.nn.utils.clip_grad_norm_(
+                    model.value_net.parameters(),
+                    max_norm=args.value_clip,
+                    error_if_nonfinite=True,
+                )
+            optimizer.step()
+        # バッチ全体の平均正規化エントロピー
+        if entropy_enabled and batch_entropy_count > 0:
+            mean_entropy = (
+                batch_entropy_sum.item()
+                / batch_entropy_count
+            )
+            # エントロピー係数の自動調整
+            if adaptive_entropy:
+                error = target_entropy - mean_entropy
+                # 対数空間で係数を更新する。
+                log_coef = (
+                    math.log(entropy_coef)
+                    + entropy_lr * error
+                )
+                # 係数を指定範囲内に制限する。
+                log_coef = max(
+                    math.log(entropy_min),
+                    min(
+                        math.log(entropy_max),
+                        log_coef,
+                    ),
+                )
+                entropy_coef = math.exp(log_coef)
+
+        if stream:
+            for env in ([] if pools else envs):
+                stream.write(env.stream.getvalue())
+                stats = {k: getattr(env, k) for k in TOTALS + PAIRS}
+                merge_stats(summary, (stats, dict(env.pp_stats)))
+            for _ in range(count):
+                summary.record_episode_time((perf_counter() - begin) / count)
+            stream.flush()
+        #print(f"{start + count}/{args.games} 局、{(start + count)/(perf_counter()-started):.2f} 局/秒", flush=True)
+
+        speed = (
+                (start + count)
+                / (perf_counter() - started)
+        )
+        message = (
+            f"{start + count}/{args.games} 局、"
+            f"{speed:.2f} 局/秒"
+        )
+        if mean_entropy is not None:
+            message += (
+                f" | H_norm={mean_entropy:.4f}"
+                f" | beta={used_entropy_coef:.6f}"
+            )
+            if adaptive_entropy:
+                message += (
+                    f" | target={target_entropy:.3f}"
+                    f" | next_beta={entropy_coef:.6f}"
+                )
+        message += vram.report(start // args.batch_size + 1, start, start + count,
+                               start + count == args.games, model)
+        print(message, flush=True)

@@ -1,0 +1,232 @@
+"""混合自己対戦。対局ごとに対戦相手を固定し、学習側の選択だけを返す。"""
+import copy
+import math
+import random
+from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from io import StringIO
+from itertools import islice, zip_longest
+from multiprocessing import get_context
+
+import torch
+import compact_rows
+import cpu_rollout as cr
+import cpu_features
+import worker_h2
+
+import compare
+import gpu_train as gpu
+import train_policy as tp
+from play_log import LoggedEnv
+from rl_api import ShadowverseEnv
+from rollout_workers import TOTALS, PAIRS
+from split_logits import split_logits
+
+
+def prepare(args, parser):
+    args.self_rate = 0.5 if args.self_rate is None else args.self_rate
+    args.opponent_action = args.opponent_action or "argmax"
+    if not 0 <= args.self_rate <= 1:
+        parser.error("--self-rate は0～1です")
+    if args.profile:
+        parser.error("混合自己対戦は --profile に未対応です")
+    paths = [p.resolve() for p in args.opponents]
+    if len(set(paths)) != len(paths):
+        parser.error("固定モデルの重複指定があります")
+    for p in paths:
+        if not p.is_file():
+            parser.error(f"固定モデルがありません {p}")
+    for p in (args.output, args.before, args.log):
+        if p and (p.resolve() in paths or p.exists()):
+            parser.error(f"保存先には未使用のファイル名を指定してください {p}")
+
+
+def schedule(games, count, rate, seed):
+    """(固定相手の番号, 学習側の席)。自己対戦は(-1,-1)。バッチ境界でリセットしない。"""
+    rng = random.Random(seed)
+    seats = [rng.randrange(2) for _ in range(count)]
+    order = []
+    # 最大256局ずつシャッフル。累積自己対戦数を丸めて総数を保つ。
+    for start in range(0, games, 256):
+        end = min(start + 256, games)
+        own = round(end * rate) - round(start * rate)
+        batch = [(-1, -1)] * own
+        for _ in range(end - start - own):
+            if not order:
+                order = list(range(count))
+                rng.shuffle(order)
+            index = order.pop()
+            batch.append((index, seats[index]))
+            seats[index] ^= 1
+        rng.shuffle(batch)
+        yield from batch
+
+
+def init_worker(policies, transfer=None):
+    global _transfer, models, _scorers, _direct
+    _transfer = transfer
+    torch.set_num_threads(1)
+    models = policies
+    _direct = all(getattr(m,'input_width',None)==1288 and hasattr(m,'card_embedding')
+                  for m in policies)
+    _scorers = [cpu_features.make_scorer(m) if hasattr(m,"card_embedding") else None
+                for m in models]
+
+
+def encode(t, model):
+    embedding = hasattr(model, "card_embedding")
+    width = model.input_width if embedding else model.net[0].in_features
+    if embedding and width == 1288:
+        if isinstance(t.observation,worker_h2.LiveView):
+            return worker_h2.parts(t)
+        return cpu_features.parts(t)
+    return tp.input_parts(t, width=width, raw_ids=embedding)
+
+
+def scores(model, contexts, moves, sizes):
+    if hasattr(model, "card_embedding"):
+        return split_logits(model, contexts, moves, sizes)
+    repeated = torch.repeat_interleave(contexts, torch.tensor(sizes), 0,
+                                       output_size=moves.size(0))
+    return model(torch.cat((repeated, moves), dim=1))
+
+
+@torch.inference_mode()
+def play(first, assignments, args, logging, slot=None):
+    torch.manual_seed(args.seed + first)
+    active, finished, rounds = {}, [], []
+    writer = compact_rows.RoundWriter(_transfer, slot)
+    decks = cr.decks(args.p1, args.p2)
+    mode = cr.sampler_mode()
+    for number, (opp, learner) in enumerate(assignments, first):
+        if logging:
+            seats = ["学習モデル", "学習モデル"]
+            if opp >= 0:
+                seats[1 - learner] = args.opponents[opp].name
+            env = LoggedEnv(args.p1, args.p2, StringIO(), tuple(seats), _decks=decks)
+            env.game_number = number
+        else:
+            env = (worker_h2.WorkerEnv if _direct else ShadowverseEnv)(args.p1, args.p2, _decks=decks)
+        env._worker_owns_state = True
+        active[number] = (env, env.reset(args.seed + number), opp, learner)
+
+    while active:
+        groups = defaultdict(list)
+        for number, (env, t, opp, learner) in list(active.items()):
+            while not t.done and len(t.actions) == 1:
+                t = env.step(0)
+            if t.done:
+                log = stats = None
+                if logging:
+                    log = env.stream.getvalue()
+                    stats = ({k: getattr(env, k) for k in TOTALS + PAIRS}, dict(env.pp_stats))
+                finished.append((number, t.rewards, log, stats))
+                del active[number]
+                continue
+            active[number] = env, t, opp, learner
+            # モデル0は更新対象。モデル1以降の局面は履歴に残さない。
+            key = 0 if opp < 0 or learner == t.player else opp + 1
+            groups[key].append(number)
+
+        for key, numbers in groups.items():
+            model = models[key]
+            states = [active[n][1] for n in numbers]
+            sizes = [len(t.actions) for t in states]
+            parts = [encode(t, model) for t in states]
+            if key == 0:
+                contexts, moves, packed = writer.pack(parts, sizes)
+            elif len(parts)==1:
+                c,moves = parts[0]
+                contexts = c.unsqueeze(0)
+            else:
+                contexts = torch.stack([v[0] for v in parts])
+                moves = torch.cat([v[1] for v in parts])
+            scorer = _scorers[key]
+            logits = (scorer(contexts,moves,sizes) if scorer is not None
+                      else scores(model, contexts, moves, sizes))
+            if key and args.opponent_action == "argmax":
+                choices = cr.greedy(logits, sizes)
+            else:
+                choices = cr.sample(logits, sizes, mode)
+            if key == 0:
+                decisions = [(n, t.player, size) for n, t, size in zip(numbers, states, sizes)]
+                rounds.append((decisions, packed, choices))
+                if logging:
+                    dist = cr.reference(logits, sizes)
+                    for n, size, h in zip(numbers, sizes, dist.entropy().tolist()):
+                        env = active[n][0]
+                        env.entropy_total += h
+                        env.normalized_entropy_total += h / math.log(size)
+                        env.entropy_count += 1
+            for n, choice in zip(numbers, choices):
+                env, _, opp, learner = active[n]
+                active[n] = env, env.step(choice), opp, learner
+    return rounds, finished
+
+
+@torch.no_grad()
+def collect(args, model, start, count, pools, stream, summary):
+    pool, policy, plan, results = pools
+    # 前のバッチがすべて終了した時点で、学習側の共有メモリだけを同期。
+    policy.net.load_state_dict(model.net.state_dict())
+    if hasattr(policy, "card_embedding"):
+        policy.card_embedding.load_state_dict(model.card_embedding.state_dict())
+    matches = list(islice(plan, count))
+    batches, finished = cr.collect_jobs(pool, play, start, count, args, stream is not None, matches)
+    history, rewards = [], []
+    for group in zip_longest(*batches):
+        for part in group:
+            if part is None:
+                continue
+            decisions, packed, choices = part
+            rows = compact_rows.views(packed, [d[2] for d in decisions])
+            for row, (number, seat, _), k in zip(rows, decisions, choices):
+                index = number - start
+                opp, learner = matches[index]
+                if opp >= 0 and seat != learner:
+                    raise RuntimeError("固定側の行動が学習履歴に混入しました")
+                history.append((row, index, seat, k))
+    for i, (opp, learner) in enumerate(matches):
+        reward, log, stats = finished[start+i]
+        rewards.append(reward)
+        results[opp, learner, "games"] += 1
+        if opp >= 0:
+            results[opp, learner, "wins"] += int(reward[learner] > 0)
+        if stream is not None:
+            stream.write(log)
+            gpu.merge_stats(summary, stats)
+    return history, rewards
+
+
+def train(args, model, optimizer, summary, stream, clip_stats):
+    torch.set_num_threads(1)
+    policy = copy.deepcopy(model).cpu()
+    if hasattr(policy, "value_net"):
+        del policy.value_net
+    policies = [policy] + [compare.load_model(path) for path in args.opponents]
+    probe = ShadowverseEnv(args.p1, args.p2).reset(args.seed)
+    for m in policies:
+        m.requires_grad_(False).eval().share_memory()
+        m(tp.policy_inputs(probe, m))  # 入力幅の不一致は学習開始前に検出
+    workers = min(args.workers, args.batch_size, args.games)
+    print(f"自己対戦 {args.self_rate:.1%} / 固定 {len(args.opponents)}モデル "
+          f"({args.opponent_action}) / CPU推論 {workers}並列 / 学習 {args.device}")
+    plan = schedule(args.games, len(args.opponents), args.self_rate, args.seed)
+    results = Counter()
+    jobs = cr.job_count(args, min(args.batch_size, args.games))
+    print(f"CPU対戦 {jobs}ジョブ/バッチ（最大） / 抽選 {cr.sampler_mode()}")
+    transfer = compact_rows.allocate(jobs)
+    with ProcessPoolExecutor(workers, mp_context=get_context("spawn"),
+                             initializer=init_worker, initargs=(policies, transfer)) as pool:
+        pool.transfer = transfer
+        gpu._train(args, model, optimizer, summary, stream, clip_stats,
+                   (pool, policy, plan, results), rollout=collect)
+    report = [f"自己対戦 {results[-1, -1, 'games']}局（両席を学習）"]
+    for i, path in enumerate(args.opponents):
+        report.append(f"対 {path.name} 学習側の勝数／対局数 " + " ".join(
+            f"{name} {results[i,s,'wins']}/{results[i,s,'games']}"
+            for s, name in enumerate(("先攻", "後攻"))))
+    print(*report, sep="\n")
+    if stream:
+        summary.write_summary()
+        print("エントロピー集計は学習側のみ。", *report, sep="\n", file=stream)
