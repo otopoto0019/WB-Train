@@ -18,8 +18,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 import rollout_workers
 from parallel_train import TOTALS, PAIRS, merge_stats
-from play_log import LoggedEnv
-from rl_api import ShadowverseEnv
+from native_env import Environment as ShadowverseEnv, TrainingLog as LoggedEnv
 from train_policy import policy_inputs
 
 

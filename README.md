@@ -36,26 +36,50 @@ python train_pool.py --device cuda --workers 6 --games 500000 --batch-size 32 --
 
 --load は方策と保存済みの価値重みを復元し、Adamを新規作成します。深さ、入力形式などを保存時に合わせてください。単一モデルのCPU対戦・GPU更新には train_cpu_rollout.py --device cuda を使用できます。入力監査の出力は維持し、Advisor画面との照合用CLIは除外しました。既存の学習CLI引数の変更はありません。
 
-## シミュレーターと H2 特徴量の C++ 拡張
+## 単体シミュレーター（C++17）
 
-学習環境で次を実行します。Windows x64 は Zig、Linux は C++17 コンパイラを使います。
+`native/sim` だけでビルドできます。Python、PyTorch、Cython、pool.zip は不要です。
+カード定義と各効果は実行ファイルに組み込みます。Windows x64 で Zig 0.13 が PATH にある場合は、リポジトリ直下で次を実行します。
+
+```powershell
+./native/sim/build.ps1
+0, 0 | ./build/wb_sim.exe 5 p1.json p2.json
+```
+
+CMake と C++17 コンパイラを使う場合は次の手順です。
+
+```sh
+cmake -S native/sim -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+./build/wb_sim 5 p1.json p2.json
+```
+
+引数は乱数シード（符号なし64ビット）、先攻デッキ、後攻デッキです。デッキは同梱 JSON と同じ形式で、cards に40枚のIDを指定します。単体版はカードIDからクラスを判定します。
+起動直後と各操作後に、手番、公開情報、合法手、報酬、終局フラグ、勝者を含む UTF-8 JSON を1行出力します。
+標準入力には直前の actions の添字を0始まりで渡します。上の例は両者が初手をすべてキープします。done が true になったら入力を終了します。
+
+共有ライブラリの C API は [api.h](native/sim/api.h) にあります。wb_create で対局を作り、wb_state で初期状態、wb_step で次の状態を取得し、wb_free で破棄します。
+各対局の乱数と状態は独立しています。同じハンドルへの呼び出しは直列化してください。失敗時は wb_error を確認してください。
+
+- [simulator.hpp](native/sim/simulator.hpp) が初手交換、手番、観測と報酬を管理します。対局ルールは [battle.inc](native/sim/battle.inc) と [rules.inc](native/sim/rules.inc) が取り込む各ファイルにあります。
+- [cards.inc](native/sim/cards.inc) と [constants.inc](native/sim/constants.inc) は同梱カードプールの固定データです。カード追加時はこれらと C++ の効果処理を更新し、再ビルドしてください。Python 版の変更は自動反映されません。
+
+## 学習との接続
+
+PyTorch 学習環境では次のコマンドで単体版と H2 特徴量拡張をまとめてビルドできます。Windows では Zig を requirements-native.txt から導入します。Linux では CMake と C++17 コンパイラが必要です。再ビルド時は学習プロセスを停止してください。
 
 ```powershell
 python -m pip install -r requirements-native.txt
 python build_native.py
+$env:WB_SIMULATOR = 'cpp'
 python -m unittest -v
 ```
 
-build_native.py は battle、rl_api、catalog、mechanics、amulets、card_modes と engine 配下の全効果モジュールを Cython で C++ に変換し、同名の CPython 拡張として配置します。攻撃・進化候補の列挙と戦闘ダメージ解決には native/combat.cpp を使います。状態は Python オブジェクトで保持し、実行には CPython が必要です。
-
-- 学習プロセスを停止してからビルドしてください。ビルド後は拡張が .py より優先されるので、ルール変更後や更新を取得した後は再ビルドしてください。
-- 特徴量だけビルドする場合は python build_native.py --features-only を使います。すでに配置したシミュレーター拡張は残ります。
-- 現在の Python 用の拡張を削除してソース版に戻すには python build_native.py --clean を実行します。
-- test_simulator は拡張の読み込みと、別プロセスで実行した Python 版との対局履歴の一致を検証します。未ビルド時は拡張専用テストをスキップします。
-
-幅1288、Embeddingあり、ログなしの WorkerEnv では拡張を自動選択します。
-WB_FEATURES=cpp で未ビルドをエラーに、python で従来版に固定できます。
-カードコストと対象領域の解決には既存ルールを共有します。ログ用スナップショットや旧入力形式は従来版を使います。
+- train_pool.py、train_cpu_rollout.py、GPU学習とCPU並列学習は共有ライブラリを自動検出します。WB_SIMULATOR=cpp は未ビルド時にエラーとし、python は参照実装、auto は自動選択です。
+- Python 側の [native_env.py](native_env.py) は ctypes で C API を呼び出します。学習、特徴量の PyTorch 接続、対局ログの整形には引き続き Python を使います。rl_api.ShadowverseEnv、単局CPU学習、入力監査、リーサル探索には従来の Python 版を残しています。
+- 幅1288の Embedding 付き H2 ワーカーはログなしの場合に特徴量拡張を自動選択します。WB_FEATURES=cpp で必須化し、python で従来版に固定できます。
+- python build_native.py --features-only で特徴量だけをビルドできます。--clean は現在の Python 用の拡張と単体版の成果物を取り除きます。通常ビルドでは旧 Cython 拡張も取り除きます。
+- test_simulator は Python 版と全手の状態を比較します。WB_PARITY_GAMES で追加の生成デッキ対局数を指定できます。未ビルド時には対象のテストがスキップされます。
 
 ## 推論の中央集約
 

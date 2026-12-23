@@ -1,8 +1,8 @@
-"""Compare native games with a source-only installation in a fresh interpreter."""
-from hashlib import sha256
-import importlib.util
-from importlib.machinery import EXTENSION_SUFFIXES
+"""Standalone simulator differential and integration tests."""
+from collections import defaultdict
+from io import StringIO
 import json
+import os
 from pathlib import Path
 import random
 import shutil
@@ -11,46 +11,124 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
+from catalog import ROTATION, deck, implemented
+from native_env import lib, NativeEnv, NativeLoggedEnv, NativeWorkerEnv
+from play_log import LoggedEnv
+from rl_api import ROOT, ShadowverseEnv
 
-def traces():
-    from rl_api import ShadowverseEnv
-    results = []
-    for seed in range(48):
-        deck = ["p1.json", "p2.json", "w_zikkentai.json"]
-        env = ShadowverseEnv(Path(deck[seed % 3]), Path(deck[(seed // 3) % 3]))
-        rng = random.Random(seed + 100)
-        t = env.reset(seed)
-        digest = sha256()
-        for step in range(2000):
-            digest.update(json.dumps(vars(t), sort_keys=True, separators=(",", ":")).encode())
-            if t.done:
-                break
-            t = env.step(rng.randrange(len(t.actions)))
-        else:
-            raise AssertionError(f"game {seed} did not terminate")
-        results.append((step, digest.hexdigest()))
-    return json.dumps(results)
+CLI = ROOT / "build" / ("wb_sim.exe" if sys.platform == "win32" else "wb_sim")
 
 
-@unittest.skipUnless(importlib.util.find_spec("_wb_combat"), "build native simulator first")
+def canonical(state):
+    return json.dumps(vars(state), sort_keys=True, ensure_ascii=False)
+
+
+def generated_decks(seeds=None):
+    groups = defaultdict(list)
+    for cid, card in ROTATION.items():
+        if implemented(cid):
+            groups[card["class"]].append(cid)
+    names = sorted(set(groups) - {"ニュートラル"})
+    if seeds is None:
+        seeds = range(int(os.getenv("WB_PARITY_GAMES", len(names)**2)))
+    for seed in seeds:
+        rng = random.Random(seed)
+        yield seed, tuple(rng.sample(3 * (groups[names[(seed // len(names)**seat) % len(names)]]
+                                          + groups["ニュートラル"]), 40) for seat in range(2))
+
+
+@unittest.skipUnless(lib, "build wb_sim first")
 class SimulatorParity(unittest.TestCase):
-    def test_all_modules_and_games(self):
-        from build_native import simulator_sources
-        sources = simulator_sources()
-        with TemporaryDirectory() as folder:
-            root = Path(folder)
-            (root / "engine").mkdir()
-            for source in sources:
-                module = importlib.import_module(".".join(source.with_suffix("").parts))
-                self.assertTrue(module.__file__.endswith(tuple(EXTENSION_SUFFIXES)), module.__file__)
-                shutil.copy(source, root / source)
-            for name in ("engine/__init__.py", "pool.zip", "p1.json", "p2.json",
-                         "w_zikkentai.json", "test_simulator.py"):
-                shutil.copy(name, root / name)
-            reference = subprocess.check_output([sys.executable, "-E", "test_simulator.py"],
-                                                cwd=folder, text=True)
-        self.assertEqual(json.loads(reference), json.loads(traces()))
+    def compare_game(self, seed, decks):
+        reference = ShadowverseEnv(_decks=decks)
+        native = NativeEnv(_decks=decks)
+        rng = random.Random(seed + 100)
+        a, b = reference.reset(seed), native.reset(seed)
+        for step in range(2000):
+            self.assertEqual(canonical(a), canonical(b), f"seed={seed}, step={step}")
+            if a.done:
+                native.close()
+                return
+            k = rng.randrange(len(a.actions))
+            a, b = reference.step(k), native.step(k)
+        self.fail(f"seed {seed} did not terminate")
+
+    def test_bundled(self):
+        decks = [deck(ROOT / name, False) for name in ("p1.json", "p2.json", "w_zikkentai.json")]
+        for seed in range(48):
+            self.compare_game(seed, (decks[seed % 3], decks[(seed // 3) % 3]))
+
+    def test_all_classes(self):
+        for seed, decks in generated_decks():
+            self.compare_game(seed, decks)
+
+    def test_ring_rng(self):
+        # The evolved ring effect draws one target, including for a singleton.
+        self.compare_game(*next(generated_decks([642])))
+
+    def test_lifetime(self):
+        env = NativeEnv()
+        t = env.reset(2**50 + 17)
+        self.assertEqual(t, ShadowverseEnv().reset(2**50 + 17))
+        for bad in (-1, len(t.actions), 2**40):
+            with self.assertRaises(ValueError):
+                env.step(bad)
+        with self.assertRaises(TypeError):
+            env.step(False)
+        self.assertEqual(env.reset(2**50 + 17), t)
+        env.close()
+        env.close()
+        with self.assertRaises(RuntimeError):
+            env.step(0)
+
+    def test_logs(self):
+        streams = [StringIO(), StringIO()]
+        envs = [cls(ROOT / "p1.json", ROOT / "p2.json", stream)
+                for cls, stream in zip((LoggedEnv, NativeLoggedEnv), streams)]
+        rng = random.Random(129)
+        for env in envs:
+            t = env.reset(5)
+        while not t.done:
+            k = rng.randrange(len(t.actions))
+            for env in envs:
+                t = env.step(k)
+        self.assertEqual(streams[0].getvalue(), streams[1].getvalue())
+
+    def test_h2(self):
+        import worker_h2
+        import feature_backend
+        import torch
+        for seed, decks in generated_decks(range(7)):
+            reference = worker_h2.WorkerEnv(_decks=decks)
+            native = NativeWorkerEnv(_decks=decks)
+            a, b = reference.reset(seed), native.reset(seed)
+            rng = random.Random(seed + 100)
+            while not a.done:
+                for x, y in zip(worker_h2.parts(a), feature_backend.parts(b)):
+                    torch.testing.assert_close(x, y, atol=0, rtol=0)
+                k = rng.randrange(len(a.actions))
+                a, b = reference.step(k), native.step(k)
 
 
-if __name__ == "__main__":
-    print(traces())
+@unittest.skipUnless(CLI.exists(), "build the CLI first")
+class Standalone(unittest.TestCase):
+    def test_isolated_replay(self):
+        seed = 97
+        env = ShadowverseEnv()
+        t = env.reset(seed)
+        rng = random.Random(seed)
+        expected, choices = [canonical(t)], []
+        while not t.done:
+            k = rng.randrange(len(t.actions))
+            choices.append(str(k))
+            t = env.step(k)
+            expected.append(canonical(t))
+        with TemporaryDirectory() as tmp:
+            for path in (CLI, ROOT / "p1.json", ROOT / "p2.json"):
+                shutil.copy(path, tmp)
+            result = subprocess.run([str(Path(tmp) / CLI.name), str(seed), "p1.json", "p2.json"],
+                                    cwd=tmp, input="\n".join(choices), capture_output=True,
+                                    encoding="utf8", check=True, timeout=30,
+                                    env={"PATH": "", "SystemRoot": os.environ.get("SystemRoot", "")})
+        self.assertEqual([json.loads(row) for row in result.stdout.splitlines()],
+                         [json.loads(row) for row in expected])

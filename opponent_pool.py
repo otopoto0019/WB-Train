@@ -19,8 +19,7 @@ import feature_backend
 import compare
 import gpu_train as gpu
 import train_policy as tp
-from play_log import LoggedEnv
-from rl_api import ShadowverseEnv
+from native_env import Environment as ShadowverseEnv, TrainingLog as LoggedEnv, rollout_class
 from rollout_workers import TOTALS, PAIRS
 from split_logits import split_logits
 
@@ -108,7 +107,7 @@ def play(first, assignments, args, logging, slot=None):
             env = LoggedEnv(args.p1, args.p2, StringIO(), tuple(seats), _decks=decks)
             env.game_number = number
         else:
-            env = (worker_h2.WorkerEnv if _direct else ShadowverseEnv)(args.p1, args.p2, _decks=decks)
+            env = rollout_class(_direct)(args.p1, args.p2, _decks=decks)
         env._worker_owns_state = True
         active[number] = (env, env.reset(args.seed + number), opp, learner)
 

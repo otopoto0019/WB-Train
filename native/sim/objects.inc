@@ -1,0 +1,77 @@
+V new_unit() {
+    V obj = V::make(V::Object);
+    obj.put("kind", "unit");
+    obj.put("granted_ward", false);
+    obj.put("hidden", false);
+    obj.put("storm", false);
+    obj.put("attacks", 0);
+    obj.put("last_words", true);
+    obj.put("bane", false);
+    obj.put("lost_ward", false);
+    obj.put("aura", false);
+    obj.put("intimidate", false);
+    obj.put("spell_used", false);
+    obj.put("attack_limit", 1);
+    obj.put("fused", false);
+    obj.put("turn_bonus", 0);
+    obj.put("barrier", false);
+    obj.put("attack_locked", false);
+    obj.put("revivals", 0);
+    obj.put("rush", false);
+    obj.put("drain", false);
+    obj.put("fresh", true);
+    obj.put("spent", false);
+    obj.put("evo", 0);
+    return obj;
+}
+V new_player() {
+    V obj = V::make(V::Object);
+    obj.put("kind", "player");
+    obj.put("hand", seq({}));
+    obj.put("board", seq({}));
+    obj.put("max_hp", 20);
+    obj.put("hp", 20);
+    obj.put("combo", 0);
+    obj.put("destroyed_followers", seq({}));
+    obj.put("inquiry_step", 0);
+    obj.put("artifacts", as_set());
+    obj.put("bonus_shadows", 0);
+    obj.put("played_costs", as_set());
+    obj.put("drakes", 0);
+    obj.put("dead_amulets", seq({}));
+    obj.put("faith_cards", as_set());
+    obj.put("faith", 0);
+    obj.put("evo_faith", 0);
+    obj.put("enhance_faith", 0);
+    obj.put("gold_mode", 0);
+    obj.put("rally", 0);
+    obj.put("experiment_storm", false);
+    obj.put("experiments", 0);
+    obj.put("spent_shadows", 0);
+    obj.put("amulets", seq({}));
+    obj.put("counts", dict({}));
+    obj.put("maxpp", 0);
+    obj.put("crests", seq({}));
+    obj.put("grave", seq({}));
+    obj.put("turn", 0);
+    obj.put("pp", 0);
+    obj.put("ep", 2);
+    obj.put("sep", 2);
+    obj.put("extra", false);
+    obj.put("evolved", false);
+    obj.put("acted", false);
+    obj.put("evidence_acted", false);
+    obj.put("crest_pp", false);
+    obj.put("face", false);
+    obj.put("last_face", false);
+    obj.put("own_turn", false);
+    obj.put("heal_penalty_used", false);
+    return obj;
+}
+V new_amulet() {
+    V obj = V::make(V::Object);
+    obj.put("kind", "amulet");
+    obj.put("used", false);
+    obj.put("stage", 0);
+    return obj;
+}

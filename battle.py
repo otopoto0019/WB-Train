@@ -1,13 +1,5 @@
 """Shadowverse: Worlds Beyond — rotation CUI simulator."""
 from itertools import combinations
-
-try:
-    import _wb_combat
-except ModuleNotFoundError as exc:
-    if exc.name != "_wb_combat":
-        raise
-    _wb_combat = None
-
 import argparse
 import json
 import random
@@ -41,7 +33,7 @@ ENEMY_TARGET = {
 }
 KNIGHT = 90021110
 def name(i):
-    return CARDS[i]["name"]
+    return CARDS[abs(i)]["name"]
 
 @dataclass(eq=False)
 class Unit:
@@ -366,9 +358,6 @@ class Game:
                 out.extend([("play",j,k) for k in targets] or ([("play",j)] if CARDS[i]["type"]!="スペル" else []))
             elif CARDS[i]["type"]=="スペル" or len(p.board)+len(p.amulets)<5:
                 out.append(("play",j))
-        if _wb_combat is not None:
-            _wb_combat.append_moves(self, p, q, selectable, out, CARDS)
-            return out
         visible=[j for j,v in enumerate(q.board) if not v.hidden and not v.intimidate and "【威圧】" not in CARDS[v.id]["abilities"].splitlines()]
         guards=[j for j,u in enumerate(q.board) if j in visible and (u.granted_ward or not u.lost_ward and "【守護】" in CARDS[u.id]["abilities"].splitlines())]
         for j,u in enumerate(p.board):
@@ -872,22 +861,19 @@ class Game:
             if min(p.hp,q.hp)<=0:
                 self.winner=(1-self.active if p.hp<=0 else self.active)
                 return
-            if _wb_combat is not None:
-                _wb_combat.resolve(self, p, q, u, defender, CARDS)
+            drain=u.drain or "【ドレイン】" in CARDS[u.id]["abilities"].splitlines()
+            if m[2]<0:
+                q.hp-=u.atk
+                if drain:p.heal(u.atk)
             else:
-                drain=u.drain or "【ドレイン】" in CARDS[u.id]["abilities"].splitlines()
-                if m[2]<0:
-                    q.hp-=u.atk
-                    if drain:p.heal(u.atk)
-                else:
-                    v=defender
-                    dealt=v.damage(u.atk)
-                    if u.evo!=2:u.damage(v.atk)
-                    if drain:p.heal(dealt)
-                    if (u.bane or "【必殺】" in CARDS[u.id]["abilities"].splitlines()):v.destroy()
-                    if (v.bane or "【必殺】" in CARDS[v.id]["abilities"].splitlines()):u.destroy()
-                    if u.evo==2 and v.hp<=0:q.hp-=1
-                    self.deaths(p,q)
+                v=defender
+                dealt=v.damage(u.atk)
+                if u.evo!=2:u.damage(v.atk)
+                if drain:p.heal(dealt)
+                if (u.bane or "【必殺】" in CARDS[u.id]["abilities"].splitlines()):v.destroy()
+                if (v.bane or "【必殺】" in CARDS[v.id]["abilities"].splitlines()):u.destroy()
+                if u.evo==2 and v.hp<=0:q.hp-=1
+                self.deaths(p,q)
         self.deaths(p,q)
         active,other=self.players[self.active],self.players[1-self.active]
         if self.winner is None and min(active.hp,other.hp)<=0:
@@ -937,4 +923,3 @@ class Game:
         print(f"P{self.active+1}の第{p.turn}ターン")
         for j,i in enumerate(p.hand):
             print(f"手札{j+1}: [{cost(i)}] {name(i)} {CARDS[i]['abilities']}")
-

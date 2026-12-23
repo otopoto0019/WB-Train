@@ -6,7 +6,7 @@ from rl_api import ShadowverseEnv
 from catalog import CARDS
 
 
-class LoggedEnv(ShadowverseEnv):
+class LogMixin:
     def __init__(self, p1, p2, stream, seats=("学習モデル", "学習モデル"), *, _decks=None):
         super().__init__(p1, p2, _decks=_decks)
         self.stream = stream
@@ -140,3 +140,7 @@ class LoggedEnv(ShadowverseEnv):
         line("処理時間はログ書き込みを含む。学習時は逆伝播と重み更新も含む。")
         line("=" * 60)
         self.stream.flush()
+
+
+class LoggedEnv(LogMixin, ShadowverseEnv):
+    pass

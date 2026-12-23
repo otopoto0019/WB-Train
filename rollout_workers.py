@@ -11,8 +11,7 @@ import numpy as np
 import torch
 
 from parallel_train import PAIRS, TOTALS
-from play_log import LoggedEnv
-from rl_api import ShadowverseEnv
+from native_env import TrainingLog as LoggedEnv, rollout_class
 
 # profile_gpu.py は rollout_workers.inputs の処理時間を計測する。
 from train_policy import input_parts
@@ -66,7 +65,7 @@ def begin_mixed(start, matches, args, specs, logging):
             env = LoggedEnv(args.p1, args.p2, StringIO(), tuple(seats), _decks=decks)
             env.game_number = number
         else:
-            cls = worker_h2.WorkerEnv if direct else ShadowverseEnv
+            cls = rollout_class(direct)
             env = cls(args.p1, args.p2, _decks=decks)
 
         env._worker_owns_state = True

@@ -6,8 +6,7 @@ from time import perf_counter
 import torch
 from clip_stats import clip_model_gradients
 
-from play_log import LoggedEnv
-from rl_api import ShadowverseEnv
+from native_env import Environment as ShadowverseEnv, TrainingLog as LoggedEnv
 from train_policy import play_episode, episode_steps
 import cProfile
 from pathlib import Path
