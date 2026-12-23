@@ -155,7 +155,8 @@ def play(first, assignments, args, logging, slot=None):
             if compact:
                 from split_logits import _project
                 from fusion_policy import select
-                logits = _project(model, contexts, moves, stored, None)
+                logits = (scorer(contexts, moves, stored, singleton=True) if scorer is not None
+                          else _project(model, contexts, moves, stored, None))
                 choices = select(logits, stored, layouts, key and args.opponent_action == "argmax")
             else:
                 logits = (scorer(contexts,moves,sizes) if scorer is not None

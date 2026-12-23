@@ -149,12 +149,28 @@ def _repeat_index(sizes):
     return torch.from_numpy(np.repeat(np.arange(len(sizes), dtype=np.int64), sizes))
 
 
+def _mlp(contexts: torch.Tensor, actions: torch.Tensor, groups: torch.Tensor,
+         common_weight: torch.Tensor, action_weight: torch.Tensor, bias: torch.Tensor,
+         tail: list[tuple[torch.Tensor, torch.Tensor]]) -> torch.Tensor:
+    # No captured parameters. The worker always sees the latest shared weights.
+    common = torch.nn.functional.linear(contexts, common_weight, bias)
+    individual = torch.nn.functional.linear(actions, action_weight)
+    if contexts.size(0) > 1:
+        common = torch.index_select(common, 0, groups)
+    x = individual.add_(common)
+    for weight, offset in tail:
+        x = torch.nn.functional.linear(torch.relu_(x), weight, offset)
+    return x.flatten()
+
+
+@lru_cache(1)
+def _compiled_mlp():
+    return torch.jit.script(_mlp)
+
+
 def make_scorer(model):
     """Only used inside workers. Keep references to shared weights, never copies."""
     from torch.nn import functional as F
-    if getattr(model, "hierarchical", False):
-        from split_logits import split_logits
-        return lambda contexts, moves, sizes: split_logits(model, contexts, moves, sizes)
     layers = tuple(model.net)
     if not all(isinstance(m, torch.nn.Linear if i%2==0 else torch.nn.ReLU)
                for i,m in enumerate(layers)) or len(layers)%2!=1:
@@ -177,10 +193,18 @@ def make_scorer(model):
     import os
     from split_logits import context_projection
     share = os.getenv("WB_SHARE_FUSION") == "1"
-    def score(contexts, moves, sizes):
+    compiled = (_compiled_mlp() if fast and os.getenv("WB_SCRIPT_MLP", "1") == "1"
+                and os.getenv("WB_SPARSE_HISTORY") != "1" else None)
+    empty = torch.empty(0, dtype=torch.long)
+    hierarchical = getattr(model, "hierarchical", False)
+
+    def score(contexts, moves, sizes, singleton=False):
+        if hierarchical and not singleton and moves[:, 5].any():
+            from split_logits import split_logits
+            return split_logits(model, contexts, moves, sizes)
         n = contexts.shape[1]
         count = moves.size(0)
-        if share and fast and count >= 128 and moves[:, 5].any():
+        if share and not hierarchical and fast and count >= 128 and moves[:, 5].any():
             from split_logits import split_logits
             return split_logits(model, contexts, moves, sizes)
         if fast and n==1140 and count<=1024 and not torch.is_grad_enabled():
@@ -192,6 +216,9 @@ def make_scorer(model):
             detail[:,:,8:] = slots[:,:,1:]
             ids = slots[:,:,0].astype(np.intp)
             detail[:,:,:8] = table.take(ids, axis=0)
+            if compiled is not None:
+                groups = empty if len(sizes) == 1 else _repeat_index(tuple(sizes))
+                return compiled(contexts, scratch[:count], groups, common_weight, action_weight, b, tail)
             common = context_projection(contexts,common_weight,b)
             individual = F.linear(scratch[:count],action_weight)
         else:

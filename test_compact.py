@@ -48,3 +48,17 @@ class CompactTest(unittest.TestCase):
         torch.testing.assert_close(a,b)
         self.assertEqual(select(logits.detach(), sizes,[r.layout for r in rows],True),
                          [int(x.argmax()) for x in dense])
+
+    @torch.inference_mode()
+    def test_shared_weights(self):
+        from cpu_features import make_scorer
+        for depth in (1, 3, 4):
+            model = EmbeddingPolicy(1288, depth=depth)
+            scorer = make_scorer(model)
+            for sizes in [[5], [2, 4]]:
+                model.net[0].weight.add_(.001)
+                model.card_embedding.weight.add_(.01)
+                c = torch.randn(len(sizes),1140)
+                m = torch.randn(sum(sizes),148)
+                m[:,108::4] = torch.arange(10)
+                torch.testing.assert_close(scorer(c,m,sizes), _project(model,c,m,sizes,None))
