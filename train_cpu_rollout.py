@@ -1,4 +1,5 @@
 """対局の推論・抽選はCPUワーカー、終局後の学習は既存のGPU処理を使う。"""
+import central_inference as central
 import argparse
 import copy
 import math
@@ -97,6 +98,9 @@ def collect(args, model, start, count, pools, stream, summary):
 
 def train(args, model, optimizer, summary, stream, clip_stats):
     policy = copy.deepcopy(model).cpu()
+    if central.enabled():
+        torch.set_num_threads(1)
+        return central.train(args, model, optimizer, summary, stream, clip_stats, [policy.eval()])
     if hasattr(policy, "value_net"):
         del policy.value_net
     policy.requires_grad_(False).eval().share_memory()

@@ -49,3 +49,10 @@ python -m unittest test_features test_model
 幅1288、Embeddingあり、ログなしの WorkerEnv では拡張を自動選択します。
 WB_FEATURES=cpp で未ビルドをエラーに、python で従来版に固定できます。
 カードコストと対象領域の解決には既存ルールを共有します。ログ用スナップショットや旧入力形式は従来版を使います。
+
+## 推論の中央集約
+
+train_pool.py は親プロセスの --device 上で学習モデルと固定相手ごとに全ワーカーの局面をまとめて採点します。
+train_cpu_rollout.py は親の CPU で推論し CUDA で更新します。抽選は親の CPU で行い、固定相手の選択は学習から除外します。
+従来の各ワーカー推論に戻す場合は WB_INFERENCE=worker を指定してください。--rollout-jobs は従来方式のみで有効です。
+抽選順が変わるため、同じ seed でも従来方式と対局結果が変わる場合があります。

@@ -1,4 +1,5 @@
 """混合自己対戦。対局ごとに対戦相手を固定し、学習側の選択だけを返す。"""
+import central_inference as central
 import copy
 import math
 import random
@@ -201,27 +202,36 @@ def collect(args, model, start, count, pools, stream, summary):
 
 def train(args, model, optimizer, summary, stream, clip_stats):
     torch.set_num_threads(1)
-    policy = copy.deepcopy(model).cpu()
-    if hasattr(policy, "value_net"):
+    centralized = central.enabled()
+    policy = model if centralized else copy.deepcopy(model).cpu()
+    if not centralized and hasattr(policy, "value_net"):
         del policy.value_net
     policies = [policy] + [compare.load_model(path) for path in args.opponents]
     probe = ShadowverseEnv(args.p1, args.p2).reset(args.seed)
     for m in policies:
-        m.requires_grad_(False).eval().share_memory()
-        m(tp.policy_inputs(probe, m))  # 入力幅の不一致は学習開始前に検出
+        if m is not model:
+            m.requires_grad_(False).eval()
+            if centralized:
+                m.to(args.device)
+            else:
+                m.share_memory()
+        with torch.no_grad():
+            m(tp.policy_inputs(probe, m).to(next(m.parameters()).device))
     workers = min(args.workers, args.batch_size, args.games)
-    print(f"自己対戦 {args.self_rate:.1%} / 固定 {len(args.opponents)}モデル "
-          f"({args.opponent_action}) / CPU推論 {workers}並列 / 学習 {args.device}")
+    print(f"自己対戦 {args.self_rate:.1%} / 固定 {len(args.opponents)}モデル ({args.opponent_action})")
     plan = schedule(args.games, len(args.opponents), args.self_rate, args.seed)
     results = Counter()
-    jobs = cr.job_count(args, min(args.batch_size, args.games))
-    print(f"CPU対戦 {jobs}ジョブ/バッチ（最大） / 抽選 {cr.sampler_mode()}")
-    transfer = compact_rows.allocate(jobs)
-    with ProcessPoolExecutor(workers, mp_context=get_context("spawn"),
-                             initializer=init_worker, initargs=(policies, transfer)) as pool:
-        pool.transfer = transfer
-        gpu._train(args, model, optimizer, summary, stream, clip_stats,
-                   (pool, policy, plan, results), rollout=collect)
+    if centralized:
+        central.train(args, model, optimizer, summary, stream, clip_stats, policies, plan, results)
+    else:
+        jobs = cr.job_count(args, min(args.batch_size, args.games))
+        print(f"CPU対戦 {jobs}ジョブ/バッチ（最大） / 抽選 {cr.sampler_mode()}")
+        transfer = compact_rows.allocate(jobs)
+        with ProcessPoolExecutor(workers, mp_context=get_context("spawn"),
+                                 initializer=init_worker, initargs=(policies, transfer)) as pool:
+            pool.transfer = transfer
+            gpu._train(args, model, optimizer, summary, stream, clip_stats,
+                       (pool, policy, plan, results), rollout=collect)
     report = [f"自己対戦 {results[-1, -1, 'games']}局（両席を学習）"]
     for i, path in enumerate(args.opponents):
         report.append(f"対 {path.name} 学習側の勝数／対局数 " + " ".join(

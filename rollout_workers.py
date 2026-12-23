@@ -46,31 +46,42 @@ class PackedRows(NamedTuple):
 
 
 def begin_batch(start, stop, args, width, embedding, logging):
-    global games, input_width, raw_ids
+    groups, finished = begin_mixed(start, [(-1, -1)] * (stop-start), args,
+                                   [(width, embedding)], logging)
+    return (*groups.get(0, ([], None)), finished)
 
-    input_width = width
-    raw_ids = embedding
+
+def begin_mixed(start, matches, args, specs, logging):
+    global games, layouts, assignments
     games = {}
-
+    layouts = specs
+    assignments = dict(enumerate(matches, start))
+    direct = all(spec == (1288, True) for spec in specs)
     decks = cpu_rollout.decks(args.p1, args.p2)
-    for number in range(start, stop):
+    for number, (opp, learner) in assignments.items():
         if logging:
-            env = LoggedEnv(args.p1, args.p2, StringIO(), _decks=decks)
+            seats = ["学習モデル", "学習モデル"]
+            if opp >= 0:
+                seats[1-learner] = args.opponents[opp].name
+            env = LoggedEnv(args.p1, args.p2, StringIO(), tuple(seats), _decks=decks)
             env.game_number = number
         else:
-            cls = worker_h2.WorkerEnv if embedding and width == 1288 else ShadowverseEnv
+            cls = worker_h2.WorkerEnv if direct else ShadowverseEnv
             env = cls(args.p1, args.p2, _decks=decks)
 
         env._worker_owns_state = True
         games[number] = (env, env.reset(args.seed + number))
 
-    return advance({})
+    return advance_mixed({})
 
 
 def advance(choices):
-    decisions = []
-    contexts = []
-    matrices = []
+    groups, finished = advance_mixed(choices)
+    return (*groups.get(0, ([], None)), finished)
+
+
+def advance_mixed(choices):
+    groups = {}
     finished = []
 
     for number, (env, state) in list(games.items()):
@@ -93,17 +104,13 @@ def advance(choices):
             continue
 
         games[number] = (env, state)
-        context, moves = inputs(state, width=input_width, raw_ids=raw_ids)
-
+        opp, learner = assignments[number]
+        key = 0 if opp < 0 or learner == state.player else opp+1
+        context, moves = inputs(state, *layouts[key])
+        decisions, contexts, matrices = groups.setdefault(key, ([], [], []))
         decisions.append((number, state.player, len(moves)))
         contexts.append(context)
         matrices.append(moves)
 
-    packed = None
-    if matrices:
-        packed = PackedRows(
-            contexts=torch.stack(contexts).numpy(),
-            moves=torch.cat(matrices).numpy(),
-        )
-
-    return decisions, packed, finished
+    return {key: (decisions, PackedRows(torch.stack(contexts).numpy(), torch.cat(matrices).numpy()))
+            for key, (decisions, contexts, matrices) in groups.items()}, finished
