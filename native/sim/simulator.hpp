@@ -2,36 +2,42 @@
 #include "random.hpp"
 namespace wb {
 #include "constants.inc"
-#include "objects.inc"
+
 struct CardDef {
     int id, cost, atk, hp;
     const char *leader, *type, *abilities;
     V traits, enhances;
 };
+struct ById {
+    std::unordered_map<int, V> values;
+    V at(V id) const { return values.at(id.number()); }
+};
 struct Catalog {
-    V cards = dict(), enhances = dict();
+    ById cards, enhances;
     Catalog() {
         static const CardDef defs[] = {
 #include "cards.inc"
         };
         for (auto &d : defs) {
-            V card = dict({{"id", d.id},
-                           {"cost", d.cost},
-                           {"stats", seq({d.atk, d.hp})},
-                           {"class", d.leader},
-                           {"type", d.type},
-                           {"abilities", d.abilities},
-                           {"traits", d.traits}});
-            cards.put(d.id, card);
-            V silent = card.copy();
-            silent.put("abilities", "");
-            cards.put(-d.id, silent);
-            enhances.put(d.id, d.enhances);
+            for (int sign : {1, -1}) {
+                V v = record<CardInfoState>();
+                auto &c = static_cast<CardInfoState &>(v.state());
+                c.id = d.id;
+                c.cost = d.cost;
+                c.stats = seq({d.atk, d.hp});
+                c.leader = d.leader;
+                c.type = d.type;
+                c.traits = d.traits;
+                c.abilities = sign == 1 ? d.abilities : "";
+                c.lines = c.abilities.splitlines();
+                cards.values.emplace(sign * d.id, v);
+            }
+            enhances.values.emplace(d.id, d.enhances);
         }
     }
 };
 inline const Catalog catalog;
-inline const V CARDS = catalog.cards, ENHANCES = catalog.enhances;
+inline const auto &CARDS = catalog.cards, &ENHANCES = catalog.enhances;
 template <typename F> V map_values(V values, F f) {
     V r = seq();
     for (V v : values.data->seq)
@@ -55,7 +61,7 @@ inline V make_amulet(V id, V count) {
 }
 class Simulator {
     Random rng;
-    V game = V::make(V::Object), actions, current = seq(), history[2] = {seq(), seq()};
+    V game = record<GameState>(), actions, current = seq(), history[2] = {seq(), seq()};
     int mulligan = 0;
     V owner(V u) { return game.at("players").at(u.at("owner") - 1); }
     void bind_unit(V player, V u) {
@@ -177,10 +183,13 @@ class Simulator {
             Game_apply_legal(game, move);
             if (op == "play" || op == "alternative") {
                 V play = game.at("last_public_play");
-                current.append(dict({{"card_id", play.at(0)},
-                                     {"played_id", play.at(1)},
-                                     {"form", play.at(2)},
-                                     {"paid_pp", play.at(3)}}));
+                V entry = record<PlayState>();
+                auto &row = static_cast<PlayState &>(entry.state());
+                row.card_id = play.at(0).number();
+                row.played_id = play.at(1).number();
+                row.form = play.at(2);
+                row.paid_pp = play.at(3).number();
+                current.append(entry);
             }
             if (op == "end") {
                 history[actor] = current;
@@ -195,12 +204,19 @@ class Simulator {
         for (V c : own.at("hand").data->seq) {
             V row = dict({{"id", integer(c)}, {"cost", mechanics_cost(c)}});
             if (c.kind == V::Card)
-                for (auto &kv : c.data->fields)
-                    row.put(kv.first, kv.second);
+                for (V kv : live(c.items()))
+                    row.put(kv.at(0), kv.at(1));
             hand.append(row);
         }
         V obs = dict({{"mulligan", mulligan < 2},
-                      {"opponent_last_turn_plays", history[1 - actor]},
+                      {"opponent_last_turn_plays", map_values(history[1 - actor],
+                                                              [](V e) {
+                                                                  return dict(
+                                                                      {{"card_id", e.at("card_id")},
+                                                                       {"played_id", e.at("played_id")},
+                                                                       {"form", e.at("form")},
+                                                                       {"paid_pp", e.at("paid_pp")}});
+                                                              })},
                       {"self", visible(own)},
                       {"opponent", visible(player(1 - actor))},
                       {"hand", hand}});

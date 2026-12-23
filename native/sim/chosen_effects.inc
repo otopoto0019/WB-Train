@@ -395,5 +395,5 @@ V chosen_effects_resolve(V g, V p, V q, V i, V action, V j, V selection, V u = V
 
 V chosen_effects_bane_nemesis(V c) {
     return ((c.at("class") == "ネメシス") && (c.at("type") == "フォロワー") &&
-            ((c.at("abilities")).splitlines()).has("【必殺】"));
+            (c.at("lines")).has("【必殺】"));
 }

@@ -107,7 +107,7 @@ V amulets_decrease(V g, V p, V q, V a, V n) {
 
 V amulets_enemy_selectable(V a) {
     return (!(STACK).has(a.at("id")) &&
-            !((CARDS.at(a.at("id")).at("abilities")).splitlines()).has("【オーラ】"));
+            !(CARDS.at(a.at("id")).at("lines")).has("【オーラ】"));
 }
 
 V amulets_destroy(V g, V p, V q, V a) {
@@ -215,7 +215,7 @@ V amulets_permanent_act(V g, V p, V q, V a, V targets) {
                 u = tmp3;
                 if ((u.at("granted_ward") ||
                      ((!u.at("lost_ward")) &&
-                      ((CARDS.at(u.at("id")).at("abilities")).splitlines()).has("【守護】")))) {
+                      (CARDS.at(u.at("id")).at("lines")).has("【守護】")))) {
                     amount_count = amount_count + V(1);
                 }
             }

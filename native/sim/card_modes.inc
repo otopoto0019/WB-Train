@@ -112,7 +112,7 @@ V card_modes_apply(V g, V p, V q, V i, V u, V modes, V evolution = V(false)) {
                                 if ((!same(v, u) && (!v.at("evo")) &&
                                      (v.at("granted_ward") ||
                                       ((!v.at("lost_ward")) &&
-                                       ((CARDS.at(v.at("id")).at("abilities")).splitlines())
+                                       (CARDS.at(v.at("id")).at("lines"))
                                            .has("【守護】"))))) {
                                     tmp9.append(v);
                                 }

@@ -236,8 +236,8 @@ V Game_make_unit(V c) {
             }
         }
     }
-    assign(unit, "hidden", ((CARDS.at(c).at("abilities")).splitlines()).has("【潜伏】"));
-    assign(unit, "barrier", ((CARDS.at(c).at("abilities")).splitlines()).has("【バリア】"));
+    assign(unit, "hidden", (CARDS.at(c).at("lines")).has("【潜伏】"));
+    assign(unit, "barrier", (CARDS.at(c).at("lines")).has("【バリア】"));
     return unit;
 }
 
@@ -377,7 +377,7 @@ V Game_moves(V self) {
                             V k = tmp5.at(0);
                             V v = tmp5.at(1);
                             if (((!v.at("hidden")) && (!v.at("aura")) &&
-                                 !((CARDS.at(v.at("id")).at("abilities")).splitlines())
+                                 !(CARDS.at(v.at("id")).at("lines"))
                                       .has("【オーラ】"))) {
                                 tmp2.append(k);
                             }
@@ -418,7 +418,7 @@ V Game_moves(V self) {
                 V j = tmp15.at(0);
                 V v = tmp15.at(1);
                 if (((!v.at("hidden")) && (!v.at("aura")) &&
-                     !((CARDS.at(v.at("id")).at("abilities")).splitlines()).has("【オーラ】"))) {
+                     !(CARDS.at(v.at("id")).at("lines")).has("【オーラ】"))) {
                     tmp12.append(j);
                 }
             }
@@ -585,7 +585,7 @@ V Game_moves(V self) {
                 V j = tmp48.at(0);
                 V v = tmp48.at(1);
                 if (((!v.at("hidden")) && (!v.at("intimidate")) &&
-                     !((CARDS.at(v.at("id")).at("abilities")).splitlines()).has("【威圧】"))) {
+                     !(CARDS.at(v.at("id")).at("lines")).has("【威圧】"))) {
                     tmp45.append(j);
                 }
             }
@@ -601,7 +601,7 @@ V Game_moves(V self) {
                 if (((visible).has(j) &&
                      (u.at("granted_ward") ||
                       ((!u.at("lost_ward")) &&
-                       ((CARDS.at(u.at("id")).at("abilities")).splitlines()).has("【守護】"))))) {
+                       (CARDS.at(u.at("id")).at("lines")).has("【守護】"))))) {
                     tmp49.append(j);
                 }
             }
@@ -625,10 +625,10 @@ V Game_moves(V self) {
                 continue;
             }
             storm =
-                (u.at("storm") || ((CARDS.at(u.at("id")).at("abilities")).splitlines()).has("【疾走】"));
+                (u.at("storm") || (CARDS.at(u.at("id")).at("lines")).has("【疾走】"));
             blockers = ((seq({10851110, 10944110})).has(u.at("id")) ? V(seq({})) : V(guards));
             if (((!u.at("fresh")) || storm || u.at("evo") || u.at("rush") ||
-                 ((CARDS.at(u.at("id")).at("abilities")).splitlines()).has("【突進】"))) {
+                 (CARDS.at(u.at("id")).at("lines")).has("【突進】"))) {
                 (out).extend(([&]() {
                     V tmp53 = seq();
                     {
@@ -845,7 +845,7 @@ V Game_evolution_triggers(V self, V p, V u) {
                 for (V v : wb::live(q.at("board"))) {
                     if ((v.at("granted_ward") ||
                          ((!v.at("lost_ward")) &&
-                          ((CARDS.at(v.at("id")).at("abilities")).splitlines()).has("【守護】")))) {
+                          (CARDS.at(v.at("id")).at("lines")).has("【守護】")))) {
                         tmp15.append(v);
                     }
                 }
@@ -1935,7 +1935,7 @@ V Game_apply_legal(V self, V m) {
             return V();
         }
         drain =
-            (u.at("drain") || ((CARDS.at(u.at("id")).at("abilities")).splitlines()).has("【ドレイン】"));
+            (u.at("drain") || (CARDS.at(u.at("id")).at("lines")).has("【ドレイン】"));
         if ((m.at(2) < 0)) {
             assign(q, "hp", q.at("hp") - u.at("atk"));
             if (drain) {
@@ -1951,11 +1951,11 @@ V Game_apply_legal(V self, V m) {
                 Player_heal(p, dealt);
             }
             if ((u.at("bane") ||
-                 ((CARDS.at(u.at("id")).at("abilities")).splitlines()).has("【必殺】"))) {
+                 (CARDS.at(u.at("id")).at("lines")).has("【必殺】"))) {
                 Unit_destroy(v);
             }
             if ((v.at("bane") ||
-                 ((CARDS.at(v.at("id")).at("abilities")).splitlines()).has("【必殺】"))) {
+                 (CARDS.at(v.at("id")).at("lines")).has("【必殺】"))) {
                 Unit_destroy(u);
             }
             if (((u.at("evo") == 2) && (v.at("hp") <= 0))) {

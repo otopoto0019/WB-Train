@@ -3,6 +3,9 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <string_view>
+#include <optional>
+#include <unordered_map>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -14,6 +17,7 @@ namespace wb {
 // Lists and field objects share identity. Copying a modified hand card preserves
 // its integer id and carries a separate set of bonuses.
 struct Storage;
+struct Record;
 struct V {
     enum Kind { Nil, Integer, Boolean, Text, List, Set, Map, Object, Card } kind = Nil;
     int n = 0;
@@ -32,6 +36,10 @@ struct V {
     }
     std::string key() const;
     explicit operator bool() const;
+    Record &state() const;
+    bool is_record() const { return kind == Object || kind == Card; }
+    V field(std::string_view name) const;
+    template <size_t N> V at(const char (&name)[N]) const { return field({name, N - 1}); }
     V at(V k) const;
     V get(V k, V fallback) const;
     V get(V k) const { return get(k, V()); }
@@ -58,12 +66,17 @@ struct V {
 struct Storage {
     std::string text;
     std::vector<V> seq;
+};
+struct Dictionary : Storage {
     std::map<std::string, V> fields;
 };
 inline V V::make(Kind k) {
     V v;
     v.kind = k;
-    v.data = std::make_shared<Storage>();
+    if (k == Map)
+        v.data = std::make_shared<Dictionary>();
+    else
+        v.data = std::make_shared<Storage>();
     return v;
 }
 inline V::V(std::string s) : V(make(Text)) { data->text = std::move(s); }
@@ -79,14 +92,21 @@ inline V dict(std::initializer_list<std::pair<V, V>> args = {}) {
         v.put(kv.first, kv.second);
     return v;
 }
+#include "objects.inc"
+inline Record &V::state() const { return static_cast<Record &>(*data); }
+inline V V::field(std::string_view name) const {
+    if (is_record())
+        return state().read(name, {}, true);
+    return at(V(std::string(name)));
+}
 inline std::string V::key() const { return kind == Text ? data->text : std::to_string(number()); }
 inline int V::size() const {
     if (!data)
         return 0;
     if (kind == Text)
         return int(data->text.size());
-    if (kind == Map || kind == Object)
-        return int(data->fields.size());
+    if (kind == Map)
+        return int(static_cast<Dictionary &>(*data).fields.size());
     return int(data->seq.size());
 }
 inline V::operator bool() const { return numeric() ? n != 0 : kind == Object || size() != 0; }
@@ -119,22 +139,30 @@ inline bool operator<=(V a, V b) {
 }
 inline V V::copy() const {
     V v = *this;
-    if (data)
+    if (is_record())
+        v.data = state().clone();
+    else if (kind == Map)
+        v.data = std::make_shared<Dictionary>(static_cast<Dictionary &>(*data));
+    else if (data)
         v.data = std::make_shared<Storage>(*data);
     return v;
 }
 inline V V::get(V k, V fallback) const {
-    if (!data)
+    if (is_record())
+        return state().read(k.key(), fallback, false);
+    if (kind != Map)
         return fallback;
-    auto it = data->fields.find(k.key());
-    return it == data->fields.end() ? fallback : it->second;
+    auto it = static_cast<Dictionary &>(*data).fields.find(k.key());
+    return it == static_cast<Dictionary &>(*data).fields.end() ? fallback : it->second;
 }
 inline V V::at(V k) const {
     if (kind == List || kind == Set) {
         int i = k.number();
         return data->seq.at(i < 0 ? size() + i : i);
     }
-    if (!data || !data->fields.count(k.key()))
+    if (is_record())
+        return field(k.key());
+    if (kind != Map || !static_cast<Dictionary &>(*data).fields.count(k.key()))
         throw std::runtime_error("missing field " + k.key());
     return get(k);
 }
@@ -146,15 +174,21 @@ inline void V::put(V k, V v) const {
         data->seq.at(i < 0 ? size() + i : i) = v;
         return;
     }
-    if (kind == Map && !data->fields.count(k.key()))
+    if (is_record())
+        return state().write(k.key(), v);
+    if (kind != Map)
+        throw std::runtime_error("not a dictionary");
+    if (!static_cast<Dictionary &>(*data).fields.count(k.key()))
         data->seq.push_back(k);
-    data->fields[k.key()] = v;
+    static_cast<Dictionary &>(*data).fields[k.key()] = v;
 }
 inline bool V::has(V k) const {
     if (!data)
         return false;
-    if (kind == Map || kind == Object || kind == Card)
-        return data->fields.count(k.key());
+    if (is_record())
+        return get(k).kind != Nil;
+    if (kind == Map)
+        return static_cast<Dictionary &>(*data).fields.count(k.key());
     if (kind == Text)
         return data->text.find(k.key()) != std::string::npos;
     return std::find(data->seq.begin(), data->seq.end(), k) != data->seq.end();
@@ -182,7 +216,7 @@ inline V V::add(V v) const {
 inline V V::pop(V k) const {
     V old = at(k);
     if (kind == Map) {
-        data->fields.erase(k.key());
+        static_cast<Dictionary &>(*data).fields.erase(k.key());
         auto &s = data->seq;
         s.erase(std::find(s.begin(), s.end(), k));
     } else {
@@ -209,7 +243,8 @@ inline V V::insert(V k, V v) const {
 }
 inline V V::clear() const {
     data->seq.clear();
-    data->fields.clear();
+    if (kind == Map)
+        static_cast<Dictionary &>(*data).fields.clear();
     return {};
 }
 inline V V::values() const {
@@ -219,8 +254,12 @@ inline V V::values() const {
     return r;
 }
 inline V V::items() const {
+    if (is_record())
+        return state().entries();
+    if (kind != Map)
+        throw std::runtime_error("expected map");
     V r = seq();
-    for (auto &kv : data->fields)
+    for (auto &kv : static_cast<Dictionary &>(*data).fields)
         r.append(seq({kv.first, kv.second}));
     return r;
 }
@@ -260,9 +299,9 @@ inline std::string V::json() const {
         return std::to_string(n);
     if (kind == Text)
         return quote(data->text);
-    if (kind == Map || kind == Object) {
+    if (kind == Map) {
         std::string s = "{";
-        for (auto &kv : data->fields) {
+        for (auto &kv : static_cast<Dictionary &>(*data).fields) {
             if (s.size() > 1)
                 s += ",";
             s += quote(kv.first) + ":" + kv.second.json();
@@ -398,7 +437,7 @@ inline V absolute(V v) { return std::abs(v.number()); }
 inline V integer(V v) { return v.number(); }
 inline V boolean(V v) { return bool(v); }
 inline V hand_card(V c, V boosts = 0) {
-    V v = c.kind == V::Card ? c.copy() : V::make(V::Card);
+    V v = c.kind == V::Card ? c.copy() : record<HandState>(V::Card);
     v.n = c.number();
     v.put("boosts", boosts);
     return v;
