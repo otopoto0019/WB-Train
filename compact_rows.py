@@ -32,7 +32,7 @@ def tensors(rows, device):
 def allocate(workers):
     """対局ジョブごとに独立した転送領域を確保する。0指定で通常のIPCに戻す。"""
     import os
-    size = int(os.getenv("WB_CPU_SHARED_MIB", "16"))
+    size = int(os.getenv("WB_CPU_SHARED_MIB", "32"))
     if size < 0:
         raise ValueError("WB_CPU_SHARED_MIB は0以上にしてください")
     if not size:
@@ -41,7 +41,10 @@ def allocate(workers):
     if os.path.isdir("/dev/shm"):
         import shutil
         if shutil.disk_usage("/dev/shm").free < (workers * size + 16) * 2**20:
-            return None
+            if "WB_CPU_SHARED_MIB" not in os.environ and shutil.disk_usage("/dev/shm").free >= (workers * 16 + 16) * 2**20:
+                size = 16
+            else:
+                return None
     try:
         return torch.empty((workers, size * 2**18), dtype=torch.float32).share_memory_()
     except (RuntimeError, OSError):
