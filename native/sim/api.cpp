@@ -100,3 +100,22 @@ const uint8_t *wb_snapshot(WBGame *g, size_t *bytes) {
 // The standalone interactive CLI retains its human-readable display.
 std::string cli_display(WBGame *g) { return g->sim.transition().json(); }
 void wb_free(WBGame *g) { delete g; }
+
+int wb_layout(WBGame *g, uint8_t sizes[9]) {
+    if (!g || !sizes) return -1;
+    std::fill_n(sizes, 9, 0);
+    return g->sim.layout(sizes);
+}
+
+int wb_compact(WBGame *g, float *ctx, size_t n, float *moves, size_t m) {
+    try {
+        if (!g || !ctx || !moves || n < wb::h2::context_width ||
+            m < size_t(g->sim.count(true)) * wb::h2::move_width)
+            throw std::invalid_argument("invalid compact feature buffers");
+        g->sim.features(ctx, moves, true);
+        return 1;
+    } catch (const std::exception &e) {
+        last_error = e.what();
+        return 0;
+    }
+}

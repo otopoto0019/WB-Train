@@ -176,13 +176,27 @@ class Simulator {
     int winner() const {return done()?game.at("winner").number():-1;}
     bool done() const { return game.at("winner").kind != V::Nil; }
     // Logical actions are [end, fusion masks..., other moves...].
-    int count() const { return actions.size() + int(fusions.size()); }
+    int count(bool compact = false) const {
+        int total = actions.size();
+        for (auto source : fusions) {
+            int n = materials(source.mask);
+            total += compact ? n : (1 << n) - 1;
+        }
+        return total;
+    }
+    int layout(uint8_t *sizes) const {
+        int i = 0;
+        for (auto source : fusions) sizes[i++] = materials(source.mask);
+        return count(true);
+    }
     V action_at(int index) const {
-        if (!index || fusions.empty())
-            return actions.at(index);
-        if (index <= int(fusions.size()))
-            return fusions[index - 1].action();
-        return actions.at(index - int(fusions.size()));
+        if (!index) return actions.at(0);
+        for (auto source : fusions) {
+            int length = (1 << materials(source.mask)) - 1;
+            if (index <= length) return unrank(source, index - 1).action();
+            index -= length;
+        }
+        return actions.at(index);
     }
     V public_actions() const {
         if (fusions.empty())

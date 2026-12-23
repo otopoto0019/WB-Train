@@ -35,7 +35,10 @@ def _history(batches, start, matches):
                 continue
             decisions, packed, choices = part
             rows = compact_rows.views(packed, [d[2] for d in decisions])
-            for row, (number, seat, _), choice in zip(rows, decisions, choices):
+            for row, decision, choice in zip(rows, decisions, choices):
+                number, seat = decision[:2]
+                if len(decision) > 3:
+                    row.layout = decision[3]
                 index = number - start
                 if matches is not None:
                     opponent, learner = matches[index]

@@ -108,6 +108,8 @@ def play(first, assignments, args, logging, slot=None):
             env.game_number = number
         else:
             env = rollout_class(_direct)(args.p1, args.p2, _decks=decks)
+        if _direct and not logging:
+            env.compact_threshold = 64
         env._worker_owns_state = True
         active[number] = (env, env.reset(args.seed + number), opp, learner)
 
@@ -134,14 +136,20 @@ def play(first, assignments, args, logging, slot=None):
             states = [active[n][1] for n in numbers]
             sizes = [len(t.actions) for t in states]
             parts = [encode(t, model) for t in states]
+            layouts = [getattr(t.observation, "layout", ()) for t in states]
+            stored = [len(m) for _, m in parts]
             if key == 0:
-                contexts, moves, packed = writer.pack(parts, sizes)
+                contexts, moves, packed = writer.pack(parts, stored)
             elif len(parts)==1:
                 c,moves = parts[0]
                 contexts = c.unsqueeze(0)
             else:
                 contexts = torch.stack([v[0] for v in parts])
                 moves = torch.cat([v[1] for v in parts])
+            if any(layouts):
+                from fusion_rows import expand
+                moves = torch.cat([torch.from_numpy(expand(m.numpy(), layout))
+                                   for (_, m), layout in zip(parts, layouts)])
             scorer = _scorers[key]
             logits = (scorer(contexts,moves,sizes) if scorer is not None
                       else scores(model, contexts, moves, sizes))
@@ -150,7 +158,8 @@ def play(first, assignments, args, logging, slot=None):
             else:
                 choices = cr.sample(logits, sizes, mode)
             if key == 0:
-                decisions = [(n, t.player, size) for n, t, size in zip(numbers, states, sizes)]
+                decisions = [(n, t.player, size, layout) for n, t, size, layout
+                             in zip(numbers, states, stored, layouts)]
                 rounds.append((decisions, packed, choices))
                 if logging:
                     dist = cr.reference(logits, sizes)

@@ -24,9 +24,10 @@ class Frame(ct.Structure):
 
 class BinaryFeatures:
     """Caller-owned float32 arrays. They remain valid after step or close."""
-    __slots__ = ("context", "moves")
+    __slots__ = ("context", "moves", "layout")
 
     def __init__(self, count):
+        self.layout = ()
         self.context = np.empty(1140, dtype=np.float32)
         self.moves = np.empty((count, 148), dtype=np.float32)
 
@@ -73,6 +74,9 @@ def _load():
         fn = getattr(lib, name)
         fn.restype = result
         fn.argtypes = args
+    if hasattr(lib, "wb_layout"):
+        lib.wb_layout.argtypes = [ct.c_void_p, ct.POINTER(ct.c_uint8)]
+        lib.wb_compact.argtypes = lib.wb_features.argtypes
     return lib
 
 
@@ -177,9 +181,17 @@ class NativeWorkerEnv(NativeEnv):
     def _decode(self, frame):
         features = None
         if not self._done and frame.count > 1:
-            features = BinaryFeatures(frame.count)
+            count, encode = frame.count, lib.wb_features
+            layout = ()
+            if count >= getattr(self, "compact_threshold", float("inf")) and hasattr(lib, "wb_layout"):
+                sizes = (ct.c_uint8 * 9)()
+                count = lib.wb_layout(self._handle, sizes)
+                layout = tuple(n for n in sizes if n)
+                encode = lib.wb_compact
+            features = BinaryFeatures(count)
+            features.layout = layout
             c, m = features.context, features.moves
-            if not lib.wb_features(self._handle, c.ctypes.data, c.size, m.ctypes.data, m.size):
+            if not encode(self._handle, c.ctypes.data, c.size, m.ctypes.data, m.size):
                 self._fail()
         winner = frame.winner if self._done else None
         reward = 0 if winner is None else 1 if winner == 0 else -1

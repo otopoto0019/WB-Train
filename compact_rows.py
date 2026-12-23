@@ -6,14 +6,15 @@ import torch
 
 
 class CompactRow:
-    __slots__ = ("context", "moves")
+    __slots__ = ("context", "moves", "layout")
 
     def __init__(self, context, moves):
+        self.layout = ()
         self.context = context
         self.moves = moves
 
     def __len__(self):
-        return len(self.moves)
+        return len(self.moves) + sum((1 << n)-1-n for n in self.layout)
 
 
 def views(packed, sizes):
@@ -26,6 +27,9 @@ def views(packed, sizes):
 
 
 def tensors(rows, device):
+    if any(r.layout for r in rows):
+        from fusion_rows import expand
+        rows = [CompactRow(r.context, expand(r.moves, r.layout)) for r in rows]
     if torch.device(device).type == "cuda":
         # One pinned allocation and DMA per chunk. PyTorch caches pinned
         # storage and tracks the copying stream before reusing the block.

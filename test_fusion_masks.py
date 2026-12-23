@@ -15,6 +15,9 @@ class FusionMasks(unittest.TestCase):
         ref = worker_h2.WorkerEnv(_decks=decks)
         public = NativeEnv(_decks=decks)
         fast = NativeWorkerEnv(_decks=decks)
+        compact = NativeWorkerEnv(_decks=decks)
+        compact.compact_threshold = 2
+        small = compact.reset(3)
         envs = ref, public, fast
         states = [env.reset(3) for env in envs]
         selected = False
@@ -24,6 +27,9 @@ class FusionMasks(unittest.TestCase):
             self.assertEqual(len(a.actions), len(c.actions))
             if len(a.actions) > 1:
                 context, moves = worker_h2.parts(a)
+                from fusion_rows import expand
+                obs = small.observation
+                self.assertTrue(torch.equal(moves, torch.from_numpy(expand(obs.moves, obs.layout))))
                 self.assertTrue(torch.equal(context, torch.from_numpy(c.observation.context)))
                 self.assertTrue(torch.equal(moves, torch.from_numpy(c.observation.moves)))
             if selected:
@@ -32,7 +38,9 @@ class FusionMasks(unittest.TestCase):
             index = 0
             if ("fuse", 8, *range(8)) in a.actions:
                 index = 4 * 255
+                self.assertEqual(len(obs.moves), len(a.actions) - 1020 + 32)
                 self.assertEqual(a.actions[index], ("fuse", 8, *range(8)))
                 selected = True
+            small = compact.step(index)
             states = [env.step(index) for env in envs]
         self.fail("full hand was never reached")

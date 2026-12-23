@@ -23,6 +23,9 @@ typedef struct WBFrame {
 } WBFrame;
 WB_API int wb_advance(WBGame *game, int action, WBFrame *frame);
 // Capacities in floats. Buffers belong to the caller and are never retained.
+// Up to nine source counts, zero padded. Compact features contain singleton materials only.
+WB_API int wb_layout(WBGame *game, uint8_t sizes[9]);
+WB_API int wb_compact(WBGame *game, float *context, size_t context_len, float *moves, size_t moves_len);
 WB_API int wb_features(WBGame *game, float *context, size_t context_len, float *moves, size_t moves_len);
 // Binary public snapshot for logs and legacy models, valid until next snapshot.
 WB_API const uint8_t *wb_snapshot(WBGame *game, size_t *bytes);

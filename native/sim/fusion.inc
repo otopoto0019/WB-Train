@@ -35,26 +35,40 @@ struct FusionChoice {
 };
 std::vector<FusionChoice> fusions;
 
-static const std::vector<uint16_t> &fusion_masks(unsigned allowed) {
-    // At most 9 hand positions. Build once, shared read-only by all games.
-    static const auto table = [] {
-        std::array<std::vector<uint16_t>, 512> result;
-        for (unsigned pool = 1; pool < result.size(); ++pool) {
-            auto choose = [&](auto &self, int start, int left, unsigned mask) -> void {
-                if (!left) {
-                    result[pool].push_back(uint16_t(mask));
-                    return;
-                }
-                for (int k = start; k <= 9 - left; ++k)
-                    if (pool & (1u << k))
-                        self(self, k + 1, left - 1, mask | (1u << k));
-            };
-            for (int size = 1; size <= 9; ++size)
-                choose(choose, 0, size, 0);
-        }
-        return result;
-    }();
-    return table.at(allowed);
+// Each source stores the entire allowed set. Rank only the selected
+// subset in public order (cardinality, then lexicographic positions).
+static int choose(int n, int k) {
+    int result = 1;
+    for (int i = 1; i <= k; ++i)
+        result = result * (n - i + 1) / i;
+    return result;
+}
+static int materials(unsigned mask) {
+    int n = 0;
+    while (mask) {
+        mask &= mask - 1;
+        ++n;
+    }
+    return n;
+}
+static FusionChoice unrank(FusionChoice source, int index) {
+    int n = materials(source.mask), k = 1;
+    if (index < 0 || index >= (1 << n) - 1)
+        throw std::out_of_range("fusion rank");
+    while (index >= choose(n, k)) {
+        index -= choose(n, k);
+        ++k;
+    }
+    uint16_t selected = 0;
+    for (int j = 0; k && j < 9; ++j) {
+        if (!(source.mask & (1 << j))) continue;
+        int block = choose(--n, k - 1);
+        if (index < block) {
+            selected |= 1 << j;
+            --k;
+        } else index -= block;
+    }
+    return {source.source, selected};
 }
 
 void collect_fusions(V p) {
@@ -69,8 +83,7 @@ void collect_fusions(V p) {
         for (int k = 0; k < int(hand.size()); ++k)
             if (k != j && fusion_accepts(card, hand[k]))
                 allowed |= 1u << k;
-        for (auto mask : fusion_masks(allowed))
-            fusions.push_back({j, mask});
+        if (allowed) fusions.push_back({j, uint16_t(allowed)});
     }
 }
 

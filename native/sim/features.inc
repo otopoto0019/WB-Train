@@ -1,8 +1,8 @@
 // Direct encoding of a decision into caller-owned H2 arrays.
-void features(float *context, float *rows) {
+void features(float *context, float *rows, bool compact = false) {
     using namespace h2;
     std::fill_n(context, context_width, 0.f);
-    std::fill_n(rows, size_t(count()) * move_width, 0.f);
+    std::fill_n(rows, size_t(count(compact)) * move_width, 0.f);
     float *out = context;
     auto add = [&](int x) { *out++ = scale(x); };
     int actor = seat();
@@ -144,15 +144,20 @@ void features(float *context, float *rows) {
         rows += move_width;
         // Fusion rows follow end. No V lists or per-candidate label lookups.
         if (&a == &actions.data->seq.front()) {
-            for (const auto &choice : fusions) {
-                rows[Fuse] = 1;
-                int slot = 0;
-                choice.each_slot([&](int j) {
-                    rows[10 + 2 * slot] = scale(1);
-                    rows[11 + 2 * slot] = scale(j);
-                    table[Hand].at(j).put(rows, slot++);
-                });
-                rows += move_width;
+            for (auto source : fusions) {
+                int n = materials(source.mask);
+                int length = compact ? n : (1 << n) - 1;
+                for (int rank = 0; rank < length; ++rank) {
+                    auto choice = unrank(source, rank);
+                    rows[Fuse] = 1;
+                    int slot = 0;
+                    choice.each_slot([&](int j) {
+                        rows[10 + 2 * slot] = scale(1);
+                        rows[11 + 2 * slot] = scale(j);
+                        table[Hand].at(j).put(rows, slot++);
+                    });
+                    rows += move_width;
+                }
             }
         }
         if (a.size() > 10)
