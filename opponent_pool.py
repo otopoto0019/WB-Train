@@ -167,9 +167,8 @@ def _play(first, assignments, args, logging, slot):
             share = (any(layouts) and not compact and os.getenv("WB_SHARE_FUSION") == "1"
                      and model.card_embedding.embedding_dim == 8)
             if any(layouts) and not compact and not share:
-                from fusion_rows import expand
-                moves = torch.cat([torch.from_numpy(expand(m.numpy(), layout))
-                                   for (_, m), layout in zip(parts, layouts)])
+                from fusion_rows import expand_batch
+                moves = torch.from_numpy(expand_batch(parts, layouts, sizes))
             scorer = _scorers[key]
             if compact:
                 from split_logits import _project

@@ -115,3 +115,18 @@ class SpeedTests(unittest.TestCase):
         self.assertEqual(seen, [9])  # End turn plus eight singleton materials
         self.assertEqual(len(logits), 256)
         self.assertTrue(torch.isfinite(logits).all())
+
+class ExpansionTests(unittest.TestCase):
+    def test_batch_slot_order(self):
+        import itertools
+        import torch
+        from fusion_rows import expand_batch
+        for n in range(1, 9):
+            moves = torch.zeros(n+2, 148)
+            moves[1:-1, 112] = torch.arange(1, n+1)
+            moves[-1, 0] = 9
+            out = expand_batch([(None, moves)], [(n,)], [2**n+1])
+            expected = [list(ids)+[0]*(9-k) for k in range(1, n+1)
+                        for ids in itertools.combinations(range(1,n+1), k)]
+            self.assertEqual(out[1:-1,112::4].tolist(), expected)
+            self.assertEqual(out[-1,0], 9)

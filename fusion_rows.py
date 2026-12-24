@@ -10,25 +10,52 @@ def subsets(n):
                  for k in range(1, n+1))
 
 
-def expand(moves, layout):
+@lru_cache(8)
+def slot_lookup(n):
+    # Zero denotes padding. Index one selects the first singleton.
+    indices = np.zeros(((1 << n)-1, n), dtype=np.intp)
+    start = 0
+    for block in subsets(n):
+        end = start + block.shape[1]
+        indices[start:end, :len(block)] = block.T + 1
+        start = end
+    return indices
+
+
+def expand_batch(parts, layouts, sizes):
+    """Expand directly into one contiguous CPU inference matrix."""
+    result = np.empty((sum(sizes), 148), np.float32)
+    start = 0
+    for (_, moves), layout, size in zip(parts, layouts, sizes):
+        block = result[start:start+size]
+        if layout:
+            expand(moves.numpy(), layout, block)
+        else:
+            block[:] = moves.numpy()
+        start += size
+    return result
+
+
+def expand(moves, layout, result=None):
     if not layout:
         return moves
-    result = np.zeros((len(moves) + sum((1 << n)-1-n for n in layout), 148), np.float32)
+    if result is None:
+        result = np.empty((len(moves) + sum((1 << n)-1-n for n in layout), 148), np.float32)
+    result.fill(0)
     result[0] = moves[0]
     src = dst = 1
     for n in layout:
         singles = moves[src:src+n]
-        for indices in subsets(n):
-            count = indices.shape[1]
-            block = result[dst:dst+count]
-            block[:, :12] = singles[0, :12]
-            block[:, 28:36] = singles[0, 28:36]
-            block[:, 108:112] = singles[0, 108:112]
-            for j, index in enumerate(indices, 1):
-                for start, width in ((10, 2), (28, 8), (108, 4)):
-                    col = start+j*width
-                    block[:, col:col+width] = singles[index, start+width:start+2*width]
-            dst += count
+        indices = slot_lookup(n)
+        block = result[dst:dst+len(indices)]
+        block[:, :12] = singles[0, :12]
+        block[:, 28:36] = singles[0, 28:36]
+        block[:, 108:112] = singles[0, 108:112]
+        for start, width in ((10, 2), (28, 8), (108, 4)):
+            values = np.zeros((n+1, width), dtype=moves.dtype)
+            values[1:] = singles[:, start+width:start+2*width]
+            block[:, start+width:start+(n+1)*width] = values[indices].reshape(len(block), -1)
+        dst += len(indices)
         src += n
     result[dst:] = moves[src:]
     return result
