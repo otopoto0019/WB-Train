@@ -187,7 +187,7 @@ def make_scorer(model):
     if fast:
         common_weight, action_weight = w[:,:1140], w[:,1140:]
         table = embedding.detach().numpy()
-        scratch = torch.empty((1024,218),dtype=torch.float32,device="cpu")
+        scratch = torch.empty((256, 218), dtype=torch.float32, device="cpu")
         target = scratch.numpy()
 
     import os
@@ -205,12 +205,21 @@ def make_scorer(model):
     hierarchical = getattr(model, "hierarchical", False)
 
     def score(contexts, moves, sizes, singleton=False):
+        nonlocal scratch, target, target_ptr, capacity
         if hierarchical and not singleton and moves[:, 5].any():
             from split_logits import split_logits
             return split_logits(model, contexts, moves, sizes)
         n = contexts.shape[1]
         count = moves.size(0)
-        if fast and n==1140 and count<=1024 and not torch.is_grad_enabled():
+        # Keep the full live group together even when fusion makes the
+        # candidate count jump. Bound retained scratch to ~6.8 MiB per model.
+        batched = fast and n == 1140 and count <= 8192 and not torch.is_grad_enabled()
+        if batched:
+            if count * 218 > capacity:
+                scratch = torch.empty((1 << (count-1).bit_length(), 218),
+                                      dtype=torch.float32, device="cpu")
+                target = scratch.numpy()
+                target_ptr, capacity = scratch.data_ptr(), scratch.numel()
             # Worker-local scratch only; never store these buffers in replay.
             if (prepare and moves.is_contiguous() and moves.dtype == torch.float32
                     and moves.device.type == "cpu" and moves.shape[1] == 148):
@@ -239,7 +248,7 @@ def make_scorer(model):
             individual = F.linear(actions,w[:,n:])
         if len(sizes)==1:
             x = common + individual
-        elif fast and count <= 1024 and not torch.is_grad_enabled():
+        elif batched:
             index = _repeat_index(tuple(sizes))
             x = torch.index_select(common, 0, index).add_(individual)
         else:

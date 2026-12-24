@@ -154,3 +154,16 @@ Remove-Item Env:WB_CUDA_PROFILE
 `python -m pstats profiles/worker-123.prof` で開き、`sort cumulative`、
 `stats 30` で内訳を確認します。C++呼び出しはPython側の呼び出し元に含まれます。
 計測負荷があるため速度比較時は環境変数を解除してください。
+
+### 学習速度の比較
+
+C++の強制手処理を使用するには `python build_native.py` で再ビルドします。
+混合対戦では各モデルのCPU推論領域を候補数に応じて256行から最大8192行まで
+拡張します。それを超える場合は通常のPyTorch処理を使います。ジョブ数は変えません。
+
+CUDAでは `WB_COPY_STREAM=0` で転送専用ストリームを、
+`WB_FLAT_LOSS=0` で平坦な方策の解析的な損失勾配を個別に無効化できます。
+既定値はいずれも1です。各設定はプロセス起動前に指定します。
+速度比較では `WB_CUDA_PROFILE=0` にし、モデル、seed、局数、バッチサイズ、
+ワーカー数を固定して保存先だけを毎回変更してください。
+転送とカーネルの重複は `WB_CUDA_WARMUP=4 WB_CUDA_PROFILE=8` で別途確認します。

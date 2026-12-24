@@ -130,3 +130,19 @@ class ExpansionTests(unittest.TestCase):
                         for ids in itertools.combinations(range(1,n+1), k)]
             self.assertEqual(out[1:-1,112::4].tolist(), expected)
             self.assertEqual(out[-1,0], 9)
+
+class DynamicBatchTests(unittest.TestCase):
+    def test_grow_and_shrink(self):
+        import torch
+        from cpu_features import make_scorer
+        from train_policy import EmbeddingPolicy
+        from split_logits import split_logits
+        model = EmbeddingPolicy(1288)
+        score = make_scorer(model)
+        with torch.inference_mode():
+            for sizes in ([2, 5], [1000, 253], [9], [8192], [8193]):
+                c = torch.randn(len(sizes), 1140)
+                m = torch.randn(sum(sizes), 148)
+                m[:,108::4] = torch.arange(10)
+                torch.testing.assert_close(score(c, m, sizes), split_logits(model, c, m, sizes),
+                                           rtol=1e-4, atol=2e-6)
