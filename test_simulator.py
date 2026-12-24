@@ -152,3 +152,25 @@ class Standalone(unittest.TestCase):
                                     env={"PATH": "", "SystemRoot": os.environ.get("SystemRoot", "")})
         self.assertEqual([json.loads(row) for row in result.stdout.splitlines()],
                          [json.loads(row) for row in expected])
+
+@unittest.skipUnless(hasattr(lib, "wb_decision"), "rebuild native simulator")
+class ForcedSteps(unittest.TestCase):
+    def test_worker_decisions(self):
+        import numpy as np
+        reference, worker = NativeWorkerEnv(), NativeWorkerEnv()
+        worker.enable_forced_steps()
+        forced = 0
+        for seed in range(8):
+            a, b = reference.reset(seed), worker.reset(seed)
+            while True:
+                while not a.done and len(a.actions) == 1:
+                    a = reference.step(0)
+                    forced += 1
+                self.assertEqual((a.player, a.actions, a.done, a.rewards),
+                                 (b.player, b.actions, b.done, b.rewards))
+                if a.done:
+                    break
+                np.testing.assert_array_equal(a.observation.moves, b.observation.moves)
+                np.testing.assert_array_equal(a.observation.context, b.observation.context)
+                a, b = reference.step(0), worker.step(0)
+        self.assertGreater(forced, 0)

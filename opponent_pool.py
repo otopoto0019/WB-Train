@@ -126,6 +126,8 @@ def _play(first, assignments, args, logging, slot):
         else:
             env = rollout_class(_direct)(args.p1, args.p2, _decks=decks)
         if _direct and not logging:
+            if hasattr(env, "enable_forced_steps"):
+                env.enable_forced_steps()
             env.compact_threshold = 2 if any(getattr(m, "hierarchical", False) for m in models) else 64
         env._worker_owns_state = True
         active[number] = (env, env.reset(args.seed + number), opp, learner)

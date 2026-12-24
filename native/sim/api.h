@@ -22,6 +22,8 @@ typedef struct WBFrame {
     int player, count, winner;
 } WBFrame;
 WB_API int wb_advance(WBGame *game, int action, WBFrame *frame);
+// Worker only: advance through forced actions until a choice or terminal frame.
+WB_API int wb_decision(WBGame *game, int action, WBFrame *frame);
 // Capacities in floats. Buffers belong to the caller and are never retained.
 // Up to nine source counts, zero padded. Compact features contain singleton materials only.
 // Gather 10 eight-wide embeddings and interleave slot details. Lengths are float counts.

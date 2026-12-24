@@ -74,6 +74,8 @@ def _load():
         fn = getattr(lib, name)
         fn.restype = result
         fn.argtypes = args
+    if hasattr(lib, "wb_decision"):
+        lib.wb_decision.argtypes = lib.wb_advance.argtypes
     if hasattr(lib, "wb_prepare"):
         lib.wb_prepare.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t,
                                    ct.c_void_p, ct.c_size_t]
@@ -136,7 +138,8 @@ class NativeEnv:
 
     def _advance(self, action):
         frame = Frame()
-        if not lib.wb_advance(self._handle, action, ct.byref(frame)):
+        advance = getattr(self, "_decision", lib.wb_advance)
+        if not advance(self._handle, action, ct.byref(frame)):
             self._fail()
         self._count, self._done = frame.count, frame.winner >= 0
         return self._decode(frame)
@@ -181,6 +184,9 @@ class NativeLoggedEnv(LogMixin, NativeEnv):
 
 class NativeWorkerEnv(NativeEnv):
     """Internal H2 decisions use indices only. Forced moves skip encoding."""
+    def enable_forced_steps(self):
+        self._decision = getattr(lib, "wb_decision", lib.wb_advance)
+
     def _decode(self, frame):
         features = None
         if not self._done and frame.count > 1:

@@ -26,18 +26,26 @@ WBGame *wb_create(uint64_t seed, const int *a, const int *b) {
     }
 }
 const char *wb_error() { return last_error.c_str(); }
-int wb_advance(WBGame *g, int action, WBFrame *out) {
+static int advance_frame(WBGame *g, int action, WBFrame *out, bool forced) {
     try {
         if (!g || !out || action < -1)
             throw std::invalid_argument("invalid frame arguments");
         if (action != -1)
             g->sim.step(action);
+        while (forced && !g->sim.done() && g->sim.count() == 1)
+            g->sim.step(0);
         *out = {g->sim.actor(), g->sim.count(), g->sim.winner()};
         return 1;
     } catch (const std::exception &e) {
         last_error = e.what();
         return 0;
     }
+}
+int wb_advance(WBGame *g, int action, WBFrame *out) {
+    return advance_frame(g, action, out, false);
+}
+int wb_decision(WBGame *g, int action, WBFrame *out) {
+    return advance_frame(g, action, out, true);
 }
 int wb_features(WBGame *g, float *ctx, size_t n, float *moves, size_t m) {
     try {
