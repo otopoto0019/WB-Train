@@ -84,7 +84,8 @@ def init_worker(policies, transfer=None):
     models = policies
     _direct = all(getattr(m,'input_width',None)==1288 and hasattr(m,'card_embedding')
                   for m in policies)
-    _scorers = [cpu_features.make_scorer(m) if hasattr(m,"card_embedding") else None
+    pack = os.getenv("WB_PACK_WEIGHTS", "0") == "1"
+    _scorers = [cpu_features.make_scorer(m, pack_weights=pack) if hasattr(m,"card_embedding") else None
                 for m in models]
 
 
@@ -115,6 +116,9 @@ def play(first, assignments, args, logging, slot=None):
 
 def _play(first, assignments, args, logging, slot):
     torch.manual_seed(args.seed + first)
+    # Shared tensors change across processes without version-counter updates.
+    if hasattr(_scorers[0], "refresh"):
+        _scorers[0].refresh()
     active, finished, rounds = {}, [], []
     writer = compact_rows.RoundWriter(_transfer, slot)
     decks = cr.decks(args.p1, args.p2)

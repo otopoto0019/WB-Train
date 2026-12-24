@@ -83,3 +83,18 @@ class BatchTests(unittest.TestCase):
                 self.assertTrue(torch.equal(torch.get_rng_state(), state))
         with self.assertRaises(ValueError):
             sample(torch.full((10,), float("nan")), sizes, "native")
+
+    def test_packed_weights(self):
+        import cpu_features
+        import torch
+        from train_policy import EmbeddingPolicy
+        model = EmbeddingPolicy(1288)
+        packed = cpu_features.make_scorer(model, pack_weights=True)
+        ref = cpu_features.make_scorer(model)
+        x, moves = torch.randn(2, 1140), torch.zeros(9, 148)
+        with torch.inference_mode():
+            for _ in range(2):
+                model.net[0].weight.add_(0.001)
+                packed.refresh()
+                torch.testing.assert_close(packed(x, moves, [4,5]), ref(x, moves, [4,5]),
+                                           atol=2e-6, rtol=1e-4)

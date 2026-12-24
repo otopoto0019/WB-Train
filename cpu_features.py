@@ -168,8 +168,8 @@ def _compiled_mlp():
     return torch.jit.script(_mlp)
 
 
-def make_scorer(model):
-    """Only used inside workers. Keep references to shared weights, never copies."""
+def make_scorer(model, *, pack_weights=False):
+    """Packed first-layer weights require a refresh at each job boundary."""
     from torch.nn import functional as F
     layers = tuple(model.net)
     if not all(isinstance(m, torch.nn.Linear if i%2==0 else torch.nn.ReLU)
@@ -257,4 +257,15 @@ def make_scorer(model):
         for weight,bias in tail:
             x = F.linear(torch.relu_(x),weight,bias)
         return x.flatten()
+    if fast and pack_weights:
+        # Separate dense matrices avoid the original 1358-column stride.
+        common_weight = torch.empty_like(w[:, :1140], memory_format=torch.contiguous_format)
+        action_weight = torch.empty_like(w[:, 1140:], memory_format=torch.contiguous_format)
+
+        @torch.no_grad()
+        def refresh():
+            common_weight.copy_(w[:, :1140])
+            action_weight.copy_(w[:, 1140:])
+        score.refresh = refresh
+        refresh()
     return score
