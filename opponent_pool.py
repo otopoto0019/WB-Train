@@ -1,4 +1,5 @@
 """混合自己対戦。対局ごとに対戦相手を固定し、学習側の選択だけを返す。"""
+import native_env
 import central_inference as central
 import copy
 import math
@@ -131,6 +132,7 @@ def _play(first, assignments, args, logging, slot):
         if _direct and not logging:
             if hasattr(env, "enable_forced_steps"):
                 env.enable_forced_steps()
+                env.defer_features = os.getenv("WB_DIRECT_ROWS", "1") == "1"
             env.compact_threshold = threshold
         env._worker_owns_state = True
         active[number] = [env, env.reset(args.seed + number), opp, learner]
@@ -160,18 +162,28 @@ def _play(first, assignments, args, logging, slot):
             model = models[key]
             states = [active[n][1] for n in numbers]
             sizes = [len(t.actions) for t in states]
-            parts = [encode(t, model) for t in states]
             layouts = [getattr(t.observation, "layout", ()) for t in states]
             has_layout = any(layouts)
-            stored = [len(m) for _, m in parts] if has_layout else sizes
-            if key == 0:
-                contexts, moves, packed = writer.pack(parts, stored)
-            elif len(parts)==1:
-                c,moves = parts[0]
-                contexts = c.unsqueeze(0)
+            if isinstance(states[0].observation, native_env.PendingFeatures):
+                stored = [t.observation.count for t in states]
+                contexts = torch.empty((len(states), 1140), dtype=torch.float32)
+                moves = torch.empty((sum(stored), 148), dtype=torch.float32)
+                native_env.write_group(states, contexts, moves)
+                if key == 0 or has_layout:
+                    parts = list(zip(contexts, moves.split(stored)))
+                if key == 0:
+                    contexts, moves, packed = writer.pack(parts, stored)
             else:
-                contexts = torch.stack([v[0] for v in parts])
-                moves = torch.cat([v[1] for v in parts])
+                parts = [encode(t, model) for t in states]
+                stored = [len(m) for _, m in parts] if has_layout else sizes
+                if key == 0:
+                    contexts, moves, packed = writer.pack(parts, stored)
+                elif len(parts) == 1:
+                    c, moves = parts[0]
+                    contexts = c.unsqueeze(0)
+                else:
+                    contexts = torch.stack([v[0] for v in parts])
+                    moves = torch.cat([v[1] for v in parts])
             compact = has_layout and getattr(model, "hierarchical", False)
             share = (has_layout and not compact and os.getenv("WB_SHARE_FUSION") == "1"
                      and model.card_embedding.embedding_dim == 8)

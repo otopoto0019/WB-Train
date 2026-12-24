@@ -27,3 +27,19 @@ class BatchTests(unittest.TestCase):
                                  (expected.done, expected.actions, expected.rewards, expected.player))
                 if not t.done:
                     np.testing.assert_array_equal(t.observation.moves, expected.observation.moves)
+
+    def test_output_buffers(self):
+        import torch
+        from native_env import write_group
+        envs = [NativeWorkerEnv() for _ in range(3)]
+        for env in envs:
+            env.defer_features = True
+        states = [env.reset(i) for i, env in enumerate(envs)]
+        refs = [NativeWorkerEnv().reset(i).observation for i in range(3)]
+        c = torch.empty(3, 1140)
+        m = torch.empty(sum(len(obs.moves) for obs in refs), 148)
+        write_group(states, c, m)
+        np.testing.assert_array_equal(c, np.stack([obs.context for obs in refs]))
+        np.testing.assert_array_equal(m, np.concatenate([obs.moves for obs in refs]))
+        with self.assertRaises(ValueError):
+            write_group(states, c, m[:-1])

@@ -182,6 +182,32 @@ class NativeLoggedEnv(LogMixin, NativeEnv):
         return t
 
 
+class PendingFeatures:
+    """Valid until the next step of this worker-owned game."""
+    __slots__ = ("env", "count", "layout", "encode")
+
+    def __init__(self, env, count, layout, encode):
+        self.env, self.count, self.layout, self.encode = env, count, layout, encode
+
+
+def write_group(states, contexts, moves):
+    """Encode directly into contiguous, caller-owned CPU float32 matrices."""
+    import torch
+    for tensor, width in ((contexts, 1140), (moves, 148)):
+        if (tensor.device.type != "cpu" or tensor.dtype != torch.float32 or
+                not tensor.is_contiguous() or tensor.ndim != 2 or tensor.size(1) != width):
+            raise ValueError("invalid native output buffer")
+    if len(contexts) != len(states) or len(moves) != sum(t.observation.count for t in states):
+        raise ValueError("wrong native row count")
+    c, m = contexts.data_ptr(), moves.data_ptr()
+    for t in states:
+        obs = t.observation
+        if not obs.encode(obs.env._handle, c, 1140, m, 148 * obs.count):
+            obs.env._fail()
+        c += 1140 * 4
+        m += 148 * obs.count * 4
+
+
 class NativeWorkerEnv(NativeEnv):
     """Internal H2 decisions use indices only. Forced moves skip encoding."""
     def enable_forced_steps(self):
@@ -200,11 +226,14 @@ class NativeWorkerEnv(NativeEnv):
                 count = lib.wb_layout(self._handle, sizes)
                 layout = tuple(n for n in sizes if n)
                 encode = lib.wb_compact
-            features = BinaryFeatures(count)
-            features.layout = layout
-            c, m = features.context, features.moves
-            if not encode(self._handle, c.ctypes.data, c.size, m.ctypes.data, m.size):
-                self._fail()
+            if getattr(self, "defer_features", False):
+                features = PendingFeatures(self, count, layout, encode)
+            else:
+                features = BinaryFeatures(count)
+                features.layout = layout
+                c, m = features.context, features.moves
+                if not encode(self._handle, c.ctypes.data, c.size, m.ctypes.data, m.size):
+                    self._fail()
         winner = frame.winner if self._done else None
         reward = 0 if winner is None else 1 if winner == 0 else -1
         return Transition(frame.player, features, range(frame.count),
