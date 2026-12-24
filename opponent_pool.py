@@ -116,6 +116,7 @@ def _play(first, assignments, args, logging, slot):
     writer = compact_rows.RoundWriter(_transfer, slot)
     decks = cr.decks(args.p1, args.p2)
     mode = cr.sampler_mode()
+    threshold = 2 if any(getattr(m, "hierarchical", False) for m in models) else 64
     for number, (opp, learner) in enumerate(assignments, first):
         if logging:
             seats = ["学習モデル", "学習モデル"]
@@ -128,13 +129,15 @@ def _play(first, assignments, args, logging, slot):
         if _direct and not logging:
             if hasattr(env, "enable_forced_steps"):
                 env.enable_forced_steps()
-            env.compact_threshold = 2 if any(getattr(m, "hierarchical", False) for m in models) else 64
+            env.compact_threshold = threshold
         env._worker_owns_state = True
-        active[number] = (env, env.reset(args.seed + number), opp, learner)
+        active[number] = [env, env.reset(args.seed + number), opp, learner]
 
     while active:
         groups = defaultdict(list)
-        for number, (env, t, opp, learner) in list(active.items()):
+        completed = len(finished)
+        for number, game in active.items():
+            env, t, opp, learner = game
             while not t.done and len(t.actions) == 1:
                 t = env.step(0)
             if t.done:
@@ -143,20 +146,22 @@ def _play(first, assignments, args, logging, slot):
                     log = env.stream.getvalue()
                     stats = ({k: getattr(env, k) for k in TOTALS + PAIRS}, dict(env.pp_stats))
                 finished.append((number, t.rewards, log, stats))
-                del active[number]
                 continue
-            active[number] = env, t, opp, learner
+            game[1] = t
             # モデル0は更新対象。モデル1以降の局面は履歴に残さない。
             key = 0 if opp < 0 or learner == t.player else opp + 1
             groups[key].append(number)
 
+        for i in range(completed, len(finished)):
+            del active[finished[i][0]]
         for key, numbers in groups.items():
             model = models[key]
             states = [active[n][1] for n in numbers]
             sizes = [len(t.actions) for t in states]
             parts = [encode(t, model) for t in states]
             layouts = [getattr(t.observation, "layout", ()) for t in states]
-            stored = [len(m) for _, m in parts]
+            has_layout = any(layouts)
+            stored = [len(m) for _, m in parts] if has_layout else sizes
             if key == 0:
                 contexts, moves, packed = writer.pack(parts, stored)
             elif len(parts)==1:
@@ -165,10 +170,10 @@ def _play(first, assignments, args, logging, slot):
             else:
                 contexts = torch.stack([v[0] for v in parts])
                 moves = torch.cat([v[1] for v in parts])
-            compact = any(layouts) and getattr(model, "hierarchical", False)
-            share = (any(layouts) and not compact and os.getenv("WB_SHARE_FUSION") == "1"
+            compact = has_layout and getattr(model, "hierarchical", False)
+            share = (has_layout and not compact and os.getenv("WB_SHARE_FUSION") == "1"
                      and model.card_embedding.embedding_dim == 8)
-            if any(layouts) and not compact and not share:
+            if has_layout and not compact and not share:
                 from fusion_rows import expand_batch
                 moves = torch.from_numpy(expand_batch(parts, layouts, sizes))
             scorer = _scorers[key]
@@ -201,8 +206,8 @@ def _play(first, assignments, args, logging, slot):
                         env.normalized_entropy_total += h / math.log(size)
                         env.entropy_count += 1
             for n, choice in zip(numbers, choices):
-                env, _, opp, learner = active[n]
-                active[n] = env, env.step(choice), opp, learner
+                game = active[n]
+                game[1] = game[0].step(choice)
     return rounds, finished
 
 
