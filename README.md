@@ -146,3 +146,11 @@ Remove-Item Env:WB_CUDA_PROFILE
 - busy_ms はカーネル・転送・メモリ初期化の重なりを除いた時間です。gap_ms は測定区間内にこのプロセスのGPU処理が観測されなかった時間です。他プロセスの利用や空白の原因までは判定できません。
 - host_sync_ms は観測されたCUDA同期APIの経過時間、worker_join_ms は親が逆伝播タスクの完了を待ちストリーム間依存を設定する時間、rollout_ms は対局・結果収集を含む親の経過時間です。これらはGPUの処理時間と重なることがあります。
 - GPUカーネルを記録できない場合はエラーにします。更新数がウォームアップ以下の場合は局数を増やすか WB_CUDA_WARMUP を小さくしてください。
+
+### 混合対戦のワーカー計測
+
+`WB_WORKER_PROFILE=profiles` を設定して train_pool.py を実行すると、
+通常終了時に各CPUワーカーの対局処理を profiles/worker-PID.prof に保存します。
+`python -m pstats profiles/worker-123.prof` で開き、`sort cumulative`、
+`stats 30` で内訳を確認します。C++呼び出しはPython側の呼び出し元に含まれます。
+計測負荷があるため速度比較時は環境変数を解除してください。

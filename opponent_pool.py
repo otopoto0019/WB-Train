@@ -64,7 +64,18 @@ def schedule(games, count, rate, seed):
 
 
 def init_worker(policies, transfer=None):
-    global _transfer, models, _scorers, _direct
+    global _transfer, models, _scorers, _direct, _profile
+    _profile = None
+    directory = os.getenv("WB_WORKER_PROFILE")
+    if directory:
+        import cProfile
+        from multiprocessing.util import Finalize
+        from pathlib import Path
+        path = Path(directory)
+        path.mkdir(exist_ok=True, parents=True)
+        _profile = cProfile.Profile()
+        Finalize(None, _profile.dump_stats, args=(str(path / f"worker-{os.getpid()}.prof"),),
+                 exitpriority=10)
     _transfer = transfer
     torch.set_num_threads(1)
     models = policies
@@ -94,6 +105,12 @@ def scores(model, contexts, moves, sizes):
 
 @torch.inference_mode()
 def play(first, assignments, args, logging, slot=None):
+    if _profile is not None:
+        return _profile.runcall(_play, first, assignments, args, logging, slot)
+    return _play(first, assignments, args, logging, slot)
+
+
+def _play(first, assignments, args, logging, slot):
     torch.manual_seed(args.seed + first)
     active, finished, rounds = {}, [], []
     writer = compact_rows.RoundWriter(_transfer, slot)
