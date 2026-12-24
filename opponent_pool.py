@@ -124,7 +124,8 @@ def _play(first, assignments, args, logging, slot):
     decks = cr.decks(args.p1, args.p2)
     mode = cr.sampler_mode()
     threshold = 2 if any(getattr(m, "hierarchical", False) for m in models) else 64
-    for number, (opp, learner) in enumerate(assignments, first):
+    def start_game(number, match):
+        opp, learner = match
         if logging:
             seats = ["学習モデル", "学習モデル"]
             if opp >= 0:
@@ -141,7 +142,17 @@ def _play(first, assignments, args, logging, slot):
         env._worker_owns_state = True
         active[number] = [env, env.reset(args.seed + number), opp, learner]
 
-    while active:
+    limit = int(os.getenv("WB_ACTIVE_GAMES", "0"))
+    if limit < 0:
+        raise ValueError("WB_ACTIVE_GAMES must be nonnegative")
+    limit = limit or len(assignments)
+    next_game = 0
+    # Only refill from this job: no opponent mix or policy update crosses
+    # the synchronous training boundary. A slot is free after terminal output.
+    while active or next_game < len(assignments):
+        while len(active) < limit and next_game < len(assignments):
+            start_game(first + next_game, assignments[next_game])
+            next_game += 1
         groups = defaultdict(list)
         completed = len(finished)
         for number, game in active.items():

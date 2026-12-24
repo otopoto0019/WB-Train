@@ -98,3 +98,21 @@ class BatchTests(unittest.TestCase):
                 packed.refresh()
                 torch.testing.assert_close(packed(x, moves, [4,5]), ref(x, moves, [4,5]),
                                            atol=2e-6, rtol=1e-4)
+
+    def test_refill(self):
+        import torch
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import opponent_pool as pool
+        args = SimpleNamespace(seed=1, p1="p1.json", p2="p2.json", opponent_action="argmax")
+        model = pool.tp.EmbeddingPolicy(1288)
+        pool.init_worker([model, model])
+        matches = [(-1,-1), (0,0), (0,1)]*2
+        with patch.dict("os.environ", WB_ACTIVE_GAMES="2"):
+            rounds, finished = pool.play(8, matches, args, False)
+        self.assertEqual(sorted(r[0] for r in finished), list(range(8,14)))
+        for decisions, _, choices in rounds:
+            self.assertLessEqual(len(decisions), 2)
+            self.assertEqual(len(decisions), len(choices))
+            for number, seat, *_ in decisions:
+                self.assertIn(matches[number-8][1], (-1,seat))
