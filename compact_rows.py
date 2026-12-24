@@ -1,6 +1,7 @@
 """局面と候補を分けて転送し、第1層の局面計算を共有する。"""
 import os
 import zlib
+from threading import local
 import numpy as np
 import torch
 
@@ -24,6 +25,29 @@ def views(packed, sizes):
         offset += size
     if offset != len(packed.moves) or len(sizes) != len(packed.contexts):
         raise ValueError("局面数または候補数が一致しません")
+
+
+_staging = local()
+
+
+class StagingPool:
+    """Two growable host slots per training thread. Never overwrite an active DMA."""
+    def __init__(self):
+        self.slots = [None, None]
+        self.index = 0
+
+    def acquire(self, size):
+        index = self.index
+        self.index ^= 1
+        slot = self.slots[index]
+        if slot is None or slot[0].numel() < size or not slot[1].query():
+            # PyTorch's pinned allocator defers reuse of discarded in-flight
+            # storage. Round capacities to amortize varying candidate counts.
+            capacity = (size + 65535) // 65536 * 65536
+            slot = (torch.empty(capacity, dtype=torch.float32, pin_memory=True),
+                    torch.cuda.Event())
+            self.slots[index] = slot
+        return slot[0][:size], slot[1]
 
 
 def pack_training(host, cut, dim, rows, targets):
@@ -60,9 +84,13 @@ def tensors(rows, device, compact=False, targets=None):
         total = cut + m*dim
         if targets is not None:
             total += total % 2 + 5*n
-        host = torch.empty(total, dtype=torch.float32, pin_memory=True)
+        if getattr(_staging, "device", None) != torch.device(device):
+            _staging.pool = StagingPool()
+            _staging.device = torch.device(device)
+        host, copied = _staging.pool.acquire(total)
         end = pack_training(host, cut, dim, rows, targets)
         batch = host.to(device, non_blocking=True)
+        copied.record(torch.cuda.current_stream(device))
         result = batch[:cut].view(n, width), batch[cut:end].view(m, dim)
         if targets is not None:
             return (*result, *unpack_targets(batch, end, n))

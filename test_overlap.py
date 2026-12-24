@@ -120,3 +120,17 @@ class TransferTests(TestCase):
             self.assertEqual(compact_rows.pack_training(host, 4*n, 3, rows, targets), end)
             for actual, expected in zip(compact_rows.unpack_targets(host, end, n), targets):
                 torch.testing.assert_close(actual, torch.tensor(expected))
+
+    def test_slot_lifetime(self):
+        pool = compact_rows.StagingPool()
+        empty = torch.empty
+        with mock.patch("torch.cuda.Event", side_effect=mock.Mock), mock.patch(
+                "torch.empty", side_effect=lambda n, **kw: empty(n)) as allocate:
+            first, event = pool.acquire(100)
+            second, done = pool.acquire(100)
+            event.query.return_value = False
+            done.query.return_value = True
+            self.assertNotEqual(pool.acquire(100)[0].data_ptr(), first.data_ptr())
+            self.assertEqual(pool.acquire(90)[0].data_ptr(), second.data_ptr())
+            pool.acquire(70000)
+            self.assertEqual(allocate.call_count, 4)
