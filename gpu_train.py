@@ -108,6 +108,40 @@ def flat_log_probs_and_entropy(scores, sizes, choices, metadata=None):
     return log_probs, entropy, normalized_entropy
 
 
+class FlatPolicyLoss(torch.autograd.Function):
+    """First-order learner loss. Advantages are detached training targets."""
+    @staticmethod
+    def forward(ctx, scores, offsets, lengths, groups, choices, advantage, coef):
+        maxima = scores.new_full(lengths.shape, -float("inf"))
+        maxima.scatter_reduce_(0, groups, scores, reduce="amax")
+        shifted = scores - maxima[groups]
+        weights = shifted.exp()
+        sums = scores.new_zeros(lengths.shape).scatter_add_(0, groups, weights)
+        probs = weights / sums[groups]
+        selected = offsets + choices
+        logs = sums.log()
+        loss = ((logs - shifted[selected]) * advantage).sum()
+        normalized = scores.new_zeros(())
+        if coef:
+            logp = shifted - logs[groups]
+            entropy = scores.new_zeros(lengths.shape).scatter_add_(0, groups, -probs * logp)
+            scale = lengths.clamp_min(2).to(scores.dtype).log()
+            normalized = (entropy / scale).sum()
+            loss = loss - coef * normalized
+            # d(-H)/dz = p * (log p + H). Combine with policy gradient.
+            factor = torch.addcmul(advantage[groups], logp + entropy[groups], (coef / scale)[groups])
+        else:
+            factor = advantage[groups]
+        grad = (probs * factor).scatter_add_(0, selected, -advantage)
+        ctx.save_for_backward(grad)
+        ctx.mark_non_differentiable(normalized)
+        return loss, normalized
+
+    @staticmethod
+    def backward(ctx, upstream, unused):
+        return upstream * ctx.saved_tensors[0], None, None, None, None, None, None
+
+
 class TrainingScores:
     """
     パディングなしで方策勾配と
@@ -396,8 +430,16 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
         loss = 0.5 * (
             values - rewards
         ).square().sum()
-    # エントロピー正則化あり
-    if entropy_enabled:
+    if (isinstance(dist, TrainingScores) and dist.metadata is not None
+            and dist.scores.is_cuda and os.getenv("WB_FLAT_LOSS", "1") == "1"):
+        policy, normalized = FlatPolicyLoss.apply(
+            dist.scores, *dist.metadata, choices_tensor, advantage,
+            used_entropy_coef if entropy_enabled else 0.)
+        loss = loss + policy
+        if entropy_enabled:
+            batch_entropy_sum += normalized
+            entropy_count = sum(size > 1 for size in dist.sizes)
+    elif entropy_enabled:
         (
             log_probs,
             entropy,

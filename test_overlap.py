@@ -157,3 +157,20 @@ class TransferTests(TestCase):
             self.assertEqual(choices.tolist(), [i]*4)
             self.assertEqual(rewards.tolist(), [-i]*4)
             self.assertEqual(sizes.tolist(), [3, 2, 4, 2])
+
+class FlatLossTests(TestCase):
+    def test_analytic_gradient(self):
+        scores = torch.tensor([1., 2., 2., -700., 111., 112.], requires_grad=True)
+        sizes = [1, 3, 2]
+        choices = torch.tensor([0, 2, 0])
+        adv = torch.tensor([-1., 0.5, 1.])
+        meta = gpu.group_metadata(scores, sizes)
+        for coef in (0., .03):
+            logp, _, norm = gpu.flat_log_probs_and_entropy(scores, sizes, choices, meta)
+            ref = -(logp * adv).sum() - coef * norm.sum()
+            loss, total = gpu.FlatPolicyLoss.apply(scores, *meta, choices, adv, coef)
+            torch.testing.assert_close(ref, loss)
+            if coef:
+                torch.testing.assert_close(norm.sum(), total)
+            for_grad = lambda x: torch.autograd.grad(x/32, scores)[0]
+            torch.testing.assert_close(for_grad(ref), for_grad(loss))
