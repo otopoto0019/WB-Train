@@ -50,6 +50,21 @@ class StagingPool:
         return slot[0][:size], slot[1]
 
 
+def transfer(host, device, copied, stream):
+    compute = torch.cuda.current_stream(device)
+    if stream is None:
+        batch = host.to(device, non_blocking=True)
+        copied.record(compute)
+    else:
+        # The next chunk can transfer while the previous backward runs.
+        with torch.cuda.stream(stream):
+            batch = host.to(device, non_blocking=True)
+            copied.record(stream)
+        compute.wait_event(copied)
+        batch.record_stream(compute)
+    return batch
+
+
 def pack_training(host, cut, dim, rows, targets):
     data = host.numpy()
     data[:cut].reshape(len(rows), -1)[:] = np.asarray([r.context for r in rows])
@@ -84,13 +99,16 @@ def tensors(rows, device, compact=False, targets=None):
         total = cut + m*dim
         if targets is not None:
             total += total % 2 + 5*n
+        if torch.device(device).index is None:
+            device = torch.device("cuda", torch.cuda.current_device())
         if getattr(_staging, "device", None) != torch.device(device):
             _staging.pool = StagingPool()
+            _staging.stream = (torch.cuda.Stream(device=device)
+                               if os.getenv("WB_COPY_STREAM", "1") == "1" else None)
             _staging.device = torch.device(device)
         host, copied = _staging.pool.acquire(total)
         end = pack_training(host, cut, dim, rows, targets)
-        batch = host.to(device, non_blocking=True)
-        copied.record(torch.cuda.current_stream(device))
+        batch = transfer(host, device, copied, _staging.stream)
         result = batch[:cut].view(n, width), batch[cut:end].view(m, dim)
         if targets is not None:
             return (*result, *unpack_targets(batch, end, n))

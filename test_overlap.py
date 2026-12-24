@@ -134,3 +134,26 @@ class TransferTests(TestCase):
             self.assertEqual(pool.acquire(90)[0].data_ptr(), second.data_ptr())
             pool.acquire(70000)
             self.assertEqual(allocate.call_count, 4)
+
+    def test_transfer_dependencies(self):
+        host, copy, compute, event = [mock.Mock() for _ in range(4)]
+        with mock.patch("torch.cuda.current_stream", return_value=compute), \
+                mock.patch("torch.cuda.stream"):
+            batch = compact_rows.transfer(host, "cuda", event, copy)
+        host.to.assert_called_once_with("cuda", non_blocking=True)
+        event.record.assert_called_once_with(copy)
+        compute.wait_event.assert_called_once_with(event)
+        batch.record_stream.assert_called_once_with(compute)
+        event.synchronize.assert_not_called()
+
+    @skipUnless(torch.cuda.is_available(), "CUDA required")
+    def test_copy_reuse(self):
+        rows = [d[0] for d in sample()[0]]
+        results = []
+        for i in range(64):
+            targets = list(map(len, rows)), [i]*4, [-i]*4
+            results.append(compact_rows.tensors(rows, "cuda", targets=targets))
+        for i, (c, m, sizes, choices, rewards) in enumerate(results):
+            self.assertEqual(choices.tolist(), [i]*4)
+            self.assertEqual(rewards.tolist(), [-i]*4)
+            self.assertEqual(sizes.tolist(), [3, 2, 4, 2])
