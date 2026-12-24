@@ -74,6 +74,9 @@ def _load():
         fn = getattr(lib, name)
         fn.restype = result
         fn.argtypes = args
+    if hasattr(lib, "wb_sparse"):
+        lib.wb_sparse.argtypes = [ct.c_void_p, ct.c_size_t]
+        lib.wb_sparse.restype = ct.c_size_t
     if hasattr(lib, "wb_decision"):
         lib.wb_decision.argtypes = lib.wb_advance.argtypes
     if hasattr(lib, "wb_prepare"):

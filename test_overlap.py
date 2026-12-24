@@ -200,3 +200,42 @@ class PrefetchTests(TestCase):
         self.assertEqual(sizes.tolist(), [3, 2, 4, 2])
         self.assertEqual(actions.tolist(), [2, 1, 3, 1])
         self.assertEqual(values.tolist(), [1, 1, -1, -1])
+
+class SparseTransferTests(TestCase):
+    def test_payload(self):
+        for end in (30, 31):
+            for targets in (False, True):
+                for count in (0, 4, end):
+                    n = 3
+                    host = torch.zeros(end + (end%2 + 5*n if targets else 0))
+                    if count:
+                        host[:count] = torch.arange(count)
+                        host[0] = -0.
+                    if targets:
+                        host[end+end%2:] = torch.arange(5*n)
+                    ref = host.clone()
+                    sent = compact_rows.compact_payload(host, end, targets)
+                    dense, tail = compact_rows.restore_features(sent, end, n, targets)
+                    self.assertTrue(torch.equal(dense.view(torch.int32), ref[:end].view(torch.int32)))
+                    if targets:
+                        for a, b in zip(compact_rows.unpack_targets(sent, tail, n),
+                                        compact_rows.unpack_targets(ref, end, n)):
+                            self.assertTrue(torch.equal(a, b))
+
+    @skipUnless(torch.cuda.is_available(), "CUDA required")
+    def test_cuda_prefetched_payload(self):
+        rows, rewards = sample()
+        for row, *_ in rows:
+            row.context[:] = 0
+            row.moves[:, 1:] = 0
+        with mock.patch.dict(os.environ, WB_SPARSE_TRANSFER="1"), ThreadPoolExecutor(1) as prep:
+            host_data = prep.submit(gpu._prepare_flat, rows, rewards).result()
+            features = [r[0] for r in rows]
+            c, m, lengths, choices, values = compact_rows.tensors(
+                features, "cuda", targets=([3,2,4,2], [2,1,3,1], [1,1,-1,-1]), prepared=host_data)
+            rc, rm = compact_rows.tensors(features, "cpu")
+            torch.testing.assert_close(c.cpu(), rc)
+            torch.testing.assert_close(m.cpu(), rm)
+            self.assertEqual(lengths.tolist(), [3,2,4,2])
+            self.assertEqual(choices.tolist(), [2,1,3,1])
+            self.assertEqual(values.tolist(), [1,1,-1,-1])
