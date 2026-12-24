@@ -2,6 +2,14 @@
 
 Rev17の学習側はRev14一式から変更がないため、その学習実装を使用。Advisor、画像認識、過去の検証素材は不要です。engine/ はカード効果です。既存の入力スキーマ算出に使う5ファイルは維持しています。
 
+## 第11弾のローテーション
+
+[Deck Portal のカード一覧](https://shadowverse-wb.com/ja/deck/cardslist/?battle_format=1) に基づき、第11弾「トゥインクル・スノーフェスタ」全78枚を追加し、第5弾「花酔遊戯」全76枚を除外しました。デッキに採用できるのはベーシック、第6〜11弾と「ストームブラスト」の計518枚です。「暗闘のニンジャマスター」は個別データの `is_include_rotation` が false のため、「密やかな侵入」で場に出すカードとして扱います。
+
+Python版は `pool.zip`、単体C++版は `native/sim` の組み込み定義を参照します。以前のビルドを使っている場合は再ビルドしてください。`python -m unittest test_snow_festa test_simulator` でデッキ検証、代表的なカード効果、両実装の対戦結果を確認できます。
+
+`vocabulary.json` はカードIDを学習用の番号順に並べたものです。第10弾時点から継続するカードの番号と、H2の履歴625列を維持しています。625番以降にはプレイされないクレストと信仰の効果だけを割り当てています。同梱の旧モデルを `compare.py` や `train_policy.py --load` で読み込むと、新しいカードの埋め込みと対応する履歴列の重みをゼロで初期化します。
+
 ## 最初に読む部分
 
 Python標準ライブラリだけで必要箇所を行番号付きで表示できます。表示内容は抜粋です。編集は表示された元ファイルに行います。
@@ -14,7 +22,7 @@ Python標準ライブラリだけで必要箇所を行番号付きで表示で�
 |python focus.py pool|混合学習の割り当て、収集|
 |python focus.py cpu|CPU推論と第1層分割|
 
-python focus.py model --export wb_model.py でPyTorchのみで動くモデル定義を新規出力します。単体版の変更は本体へ自動反映されません。語彙サイズは配布時625（padding込み）。カード集合や入力構造を変更したら再出力し、python -m unittest test_model で確認してください。
+python focus.py model --export wb_model.py でPyTorchのみで動くモデル定義を新規出力します。単体版の変更は本体へ自動反映されません。語彙サイズは第11弾時点で638（padding込み）。カード集合や入力構造を変更したら再出力し、python -m unittest test_model で確認してください。
 
 ## 実行
 

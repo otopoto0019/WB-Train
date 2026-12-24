@@ -17,6 +17,8 @@ ORIGINAL = {10001110,10001120,10001130,10002110,10002120,10021110,10021120,10021
 EXPLICIT = {10042310,10841130,10041130,10041110,10041310,10061110,10011110,10051120,10031310,10031320,11031310}
 EXPLICIT.update({10651110, 10661310, 10742110, 10742310, 10743310, 10812310, 10841120, 10842310, 10851110, 10872310, 10931310, 10961120, 11051120})
 EXPLICIT.update({10541310,10542310,10543310,10741110})
+SNOW_FESTA = {i for i, card in ROTATION.items() if card["cardSetNumber"] == 11}
+EXPLICIT.update(SNOW_FESTA | {10221120, 90032110, 90054110, 90054120, 90074120, 90074130})
 SIMPLE = {"【疾走】","【突進】","【守護】","【必殺】"}
 def implemented(i):
     c=CARDS[i]
@@ -153,6 +155,12 @@ for parent, card in ROTATION.items():
         if effect['effectType'] not in (2, 3):
             continue
         crystal = effect['effectType'] == 2
+        # Filene creates the crystal on the field. It isn't a hand play.
+        if form_id == 11144122:
+            CARDS[form_id] = dict(card, id=form_id, type='アミュレット',
+                                  name='結晶：' + card['name'], cost=effect['cost'],
+                                  abilities=effect['abilities'], stats=[0,0], effectIds=[], relatedCardIds=[])
+            continue
         ALTERNATE[parent] = form_id
         FORM_PARENT[form_id] = parent
         CARDS[form_id] = dict(card, id=form_id, type='アミュレット' if crystal else 'スペル',

@@ -1,4 +1,5 @@
 """Local two-seat reinforcement learning environment for the bundled engine."""
+import json
 from dataclasses import asdict, dataclass, fields
 from itertools import combinations
 from operator import attrgetter, index
@@ -130,7 +131,12 @@ def _public(p):
 
 # Fixed vocabulary for embedding IDs. Zero is padding. Silenced units retain
 # their base identity via abs(id) and have a separate silence flag.
-VOCAB = {i: n for n, i in enumerate(sorted({abs(i) for i in CARDS} | set(EFFECTS)), 1)}
+# Keep existing card indices stable for the bundled policies. Slots above
+# the fixed history width contain only non-playable effects (crests/faith).
+VOCAB = {i: n for n, i in enumerate(json.loads((ROOT / "vocabulary.json").read_text()), 1)}
+HISTORY_SIZE = 625
+if VOCAB.keys() != CARDS.keys() | EFFECTS.keys() or max(VOCAB[i] for i in CARDS) >= HISTORY_SIZE:
+    raise ValueError("Card pool and H2 vocabulary are out of sync")
 OPS = ("replace", "end", "extra", "play", "alternative", "fuse", "act", "attack", "evo", "super")
 ZONES = ("手札", "自軍", "敵軍", "敵リーダー", "自陣アミュレット", "敵陣アミュレット")
 

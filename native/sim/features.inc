@@ -125,8 +125,11 @@ void features(float *context, float *rows, bool compact = false) {
         hand_slot(table[Hand][pos++], c, c.n, mechanics_cost(c).number());
     out += 7 * (9 - pos);
     auto &past = history[1 - actor].data->seq;
-    for (auto &entry : past)
-        ++out[token(static_cast<PlayState &>(entry.state()).played_id)];
+    for (auto &entry : past) {
+        int index = token(static_cast<PlayState &>(entry.state()).played_id);
+        if (index >= 625) throw std::invalid_argument("non-playable effect in history");
+        ++out[index];
+    }
     for (int i = 0; i < 625; ++i)
         if (out[i])
             out[i] = scale(int(out[i]));

@@ -6,9 +6,10 @@ from mechanics import HandCard, cost
 from rl_api import RESOURCES, UNIT_FIELDS
 
 PLAYER_KEYS = ('crest_pp','face','last_face','heal_penalty_used','crest_evolved','orca_given',
-               'inquiry_step','evo_faith','enhance_faith','gold_mode')
-UNIT_KEYS = ('buff_turn','double_attack','orca_bonus','vanish_at_end')
-CARD_KEYS = ('temporary','rush','storm','bane','granted_ward','discount','attack_bonus','health_bonus','boosts','drain','fused','fused_this_turn')
+               'inquiry_step','evo_faith','enhance_faith','gold_mode','damaged','attack_healed','alice_used')
+UNIT_KEYS = ('buff_turn','double_attack','orca_bonus','vanish_at_end',
+             'snowman','gift_step','blizzard','ignore_ward','requires_overflow')
+CARD_KEYS = ('temporary','barrier','snowman','rush','storm','bane','granted_ward','discount','attack_bonus','health_bonus','boosts','drain','fused','fused_this_turn')
 DECKS = {name:json.loads((ROOT/name).read_text(encoding='utf-8-sig'))['cards']
          for name in ('w_zikkentai.json','p1.json','p2.json')}
 

@@ -43,9 +43,17 @@ V Player_heal(V self, V amount) {
     }
     assign(self, "hp", self.at("hp") + restored);
     if (self.at("own_turn")) {
+        for (V a : wb::live(self.at("amulets")))
+            if (a.at("id") == 90064220)
+                for (V v : wb::live(self.at("board"))) festa_buff(v, 1);
         {
             for (V tmp1 : wb::live(as_list(self.at("board")))) {
                 ally = tmp1;
+                if (ally.at("id") == 11162110) {
+                    q = player(1-root_state().active);
+                    expansion_events_hit(game, q.at("board"), 3, ally);
+                    Game_deaths(game, self, q);
+                }
                 if ((ally.at("id") == 10563110)) {
                     Game_summon(game, self, 10061120);
                 }
@@ -210,7 +218,7 @@ V Game_silence(V self, V v) {
     {
         for (V tmp1 :
              wb::live(seq({"hidden", "rush", "drain", "bane", "aura", "intimidate", "barrier", "storm",
-                       "granted_ward", "attack_locked", "vanish_at_end", "last_words"}))) {
+                       "granted_ward", "attack_locked", "vanish_at_end", "last_words", "blizzard", "ignore_ward", "requires_overflow"}))) {
             attr = tmp1;
             assign(v, attr, false);
         }
@@ -237,7 +245,8 @@ V Game_make_unit(V c) {
         }
     }
     assign(unit, "hidden", (CARDS.at(c).at("lines")).has("【潜伏】"));
-    assign(unit, "barrier", (CARDS.at(c).at("lines")).has("【バリア】"));
+    assign(unit, "snowman", c.get("snowman", false));
+    assign(unit, "barrier", c.get("barrier", false) || (CARDS.at(c).at("lines")).has("【バリア】"));
     return unit;
 }
 
@@ -275,6 +284,9 @@ V Game_start(V self) {
     assign(p, "crest_evolved", tmp3);
     assign(p, "orca_given", tmp3);
     assign(p, "experiment_storm", false);
+    assign(p, "damaged", false);
+    assign(p, "attack_healed", false);
+    assign(p, "alice_used", false);
     assign(p, "own_turn", true);
     assign(p, "heal_penalty_used", false);
     assign(self.at("players").at((V(1) - self.at("active"))), "own_turn", false);
@@ -303,6 +315,7 @@ V Game_start(V self) {
             assign(u, "spell_used", false);
         }
     }
+    if (p.at("crests").has(11134112)) festa_summon(p, onion);
     if ((p.at("crests")).has(11012312)) {
         Game_summon(self, p, 11012110);
     }
@@ -371,7 +384,7 @@ V Game_moves(V self) {
             if ((a.at("used") || same(charge, V()) || (V(acting.pp) < charge))) {
                 continue;
             }
-            if ((seq({10001210, 10763210})).has(a.at("id"))) {
+            if ((seq({10001210, 10763210, 11144122})).has(a.at("id"))) {
                 targets = ([&]() {
                     V tmp2 = seq();
                     {
@@ -471,7 +484,7 @@ V Game_moves(V self) {
                 (out).extend(target_cards_options(p, q, j, selectable));
                 continue;
             }
-            if ((seq({10653310, 90021350})).has(i)) {
+            if ((seq({10653310, 90021350, 11103310})).has(i)) {
                 (out).extend(([&]() {
                     V tmp19 = seq();
                     {
@@ -626,9 +639,10 @@ V Game_moves(V self) {
                  (seq({10523110, 11064120})).has(u.at("id")))) {
                 continue;
             }
+            if (u.at("requires_overflow") && acting.maxpp < 7) continue;
             storm =
                 (u.at("storm") || (CARDS.at(u.at("id")).at("lines")).has("【疾走】"));
-            blockers = ((seq({10851110, 10944110})).has(u.at("id")) ? V(seq({})) : V(guards));
+            blockers = ((seq({10851110, 10944110, 11124110})).has(u.at("id")) || u.at("ignore_ward") ? V(seq({})) : V(guards));
             if (((!u.at("fresh")) || storm || u.at("evo") || u.at("rush") ||
                  (CARDS.at(u.at("id")).at("lines")).has("【突進】"))) {
                 (out).extend(([&]() {
@@ -648,7 +662,7 @@ V Game_moves(V self) {
             }
         }
     }
-    return out;
+    return lloyd_targets(p, q, out);
 }
 
 V Game_evolution_moves(V self, V action, V j, V unit, V player, V enemies) {
@@ -761,6 +775,12 @@ V Game_evolution_moves(V self, V action, V j, V unit, V player, V enemies) {
 
 V Game_evolution_triggers(V self, V p, V u) {
     V ally, c, enemy, guards, k, live, q, v, unused;
+    if (p.at("own_turn") && p.at("crests").has(11104112) && !p.at("alice_used") &&
+        CARDS.at(u.at("id")).at("class") == "ニュートラル") {
+        p.put("alice_used", true);
+        for (V unit : wb::live(p.at("board").copy())) festa_buff(unit, 1);
+        p.put("ep", std::min(V(2), p.at("ep")+V(1)));
+    }
     if ((u.at("id") == 10461120)) {
         assign(u, "attack_locked", true);
     }
@@ -980,6 +1000,7 @@ V Game_summon(V self, V p, V i, V copy_from = V()) {
                 }
             }
         }
+        festa_entry(p, unit, bool(was_played));
         extra_cards_on_entry(self, p, unit);
         if ((was_played && (p.at("crests")).has(10974112) && (!p.at("crest_evolved")))) {
             assign(p, "crest_evolved", true);
@@ -1058,6 +1079,7 @@ V Game_deaths(V self, V p, V q) {
                     }
                 }
             }
+            festa_death(owner, other, unit);
             mechanics_event(self, "death", owner, other, unit.at("id"), unit);
             {
                 for (V tmp13 : wb::live(range(unit.at("revivals")))) {
@@ -1174,6 +1196,7 @@ V Game_apply_legal(V self, V m) {
                 mechanics_event(self, "end", p, q, u.at("id"), u);
             }
         }
+        festa_end(p, q);
         if ((p.at("hp") <= 12)) {
             {
                 for (V tmp10 : wb::live(enumerate(p.at("hand")))) {
@@ -1316,11 +1339,17 @@ V Game_apply_legal(V self, V m) {
                 }
             }
         }
+        std::vector<V> watchers;
+        for (V watcher : wb::live(p.at("board")))
+            if (watcher.at("id") == 11114120) watchers.push_back(watcher);
         if (suppressed) {
             ally = Game_summon(self, p, i);
             if (ally) {
                 mechanics_evolve(ally);
             }
+        } else if (i.number()/100000 == 111 && i != crystal) {
+            festa_play(p, q, i, m.at(1), m.slice(2), paid);
+            Game_deaths(self, p, q);
         } else if ((PLAY).has(i)) {
             chosen_effects_resolve(self, p, q, i, "play", m.at(1), m.slice(2));
         } else if ((mode_ids).has(i)) {
@@ -1711,6 +1740,10 @@ V Game_apply_legal(V self, V m) {
                 }
             }
         }
+        for (V watcher : watchers) {
+            expansion_events_hit(self, q.at("board"), 2, watcher);
+            Game_deaths(self, p, q);
+        }
         if (matching_cost) {
             {
                 for (V tmp85 : wb::live(as_list(p.at("amulets")))) {
@@ -1778,7 +1811,10 @@ V Game_apply_legal(V self, V m) {
                 }
             }
         }
-        if (chosen_effects_domain(u.at("id"), op)) {
+        if (u.at("id").number()/100000 == 111) {
+            festa_evolution(p, q, u, m.slice(2));
+            Game_deaths(self, p, q);
+        } else if (chosen_effects_domain(u.at("id"), op)) {
             chosen_effects_resolve(self, p, q, u.at("id"), op, m.at(1), m.slice(2), u);
         } else if ((EVO).has(u.at("id"))) {
             card_modes_apply(self, p, q, u.at("id"), u, m.slice(2), true);
@@ -1857,6 +1893,7 @@ V Game_apply_legal(V self, V m) {
             assign(p, "face", true);
         }
         defender = ((m.at(2) >= 0) ? V(q.at("board").at(m.at(2))) : V());
+        festa_attack(p, q, u, defender);
         if ((u.at("id") == 10843110)) {
             assign(u, "barrier", true);
             if (defender) {

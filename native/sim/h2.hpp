@@ -16,7 +16,7 @@ inline int token(int id) {
             result.emplace(key, next++);
         return result;
     }();
-    static_assert(std::size(vocabulary) == 624);
+    static_assert(std::size(vocabulary) < 1024); // ten bits in recent play history
     return id ? tokens.at(std::abs(id)) : 0;
 }
 inline float scale(int x) {

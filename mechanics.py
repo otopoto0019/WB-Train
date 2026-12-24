@@ -33,6 +33,9 @@ def tick(g,p):
         if p.counts[k]==0:
             del p.counts[k]
             p.crests.remove(k)
+            if k == 11114112:
+                from engine.snow_festa import summon
+                summon(g, p, evolved=True, storm=True)
             if k==11074122:g.summon(p,11074120)
             if k==10844112:g.to_hand(p,modified(10844110,'discount',CARDS[10844110]['cost']-2))
             if k==10704112:

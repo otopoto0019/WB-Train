@@ -45,6 +45,7 @@ V mechanics_tick(V g, V p) {
             if ((p.at("counts").at(k) == 0)) {
                 p.at("counts").pop(k);
                 (p.at("crests")).remove(k);
+                if (k == 11114112) festa_summon(p, snow, 1, true, true);
                 if ((k == 11074122)) {
                     Game_summon(g, p, 11074120);
                 }

@@ -47,6 +47,7 @@ def load_model(path):
             depth=depth,
         )
 
+    train_policy.upgrade_rotation_weights(state)
     model.load_state_dict(state, strict=True)
     model.hierarchical = data.get("hierarchical_fusion", False)
 

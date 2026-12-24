@@ -56,7 +56,7 @@ struct Encoder {
     }
 
     py::tuple parts(py::object t) const {
-        if (vocab.size()!=624 || resources.size()!=17 || fields.size()!=23 ||
+        if (vocab.size()>=1024 || resources.size()!=17 || fields.size()!=23 ||
             ops.size()!=10 || forms.size()!=4) throw py::value_error("unsupported H2 layout");
         py::array_t<float> ctx(1140);
         py::tuple actions=t.attr("actions");
@@ -128,7 +128,11 @@ struct Encoder {
         }
         out+=7*(9-hand.size());
         py::tuple past=v.attr("past");
-        for (auto play:past) ++out[token(num(play[py::int_(1)]))];
+        for (auto play:past) {
+            int index=token(num(play[py::int_(1)]));
+            if (index>=625) throw py::value_error("non-playable effect in history");
+            ++out[index];
+        }
         for (int i=0;i<625;++i) if (out[i]) out[i]=scale(out[i]);
         out+=625;
         for (int i=0;i<4 && i<int(past.size());++i) {

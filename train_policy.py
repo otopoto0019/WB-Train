@@ -14,7 +14,7 @@ import torch
 from torch import nn
 from torch.distributions import Categorical
 
-from rl_api import OPS, ROOT, VOCAB, ShadowverseEnv, encode_action, encode_model_input
+from rl_api import HISTORY_SIZE, OPS, ROOT, VOCAB, ShadowverseEnv, encode_action, encode_model_input
 
 
 # 履歴は全件をカード別に数え、さらに直近4件の順番と詳細も残す。
@@ -37,13 +37,13 @@ def compress(value):
 
 def history_features(history):
     """# 使用形態のIDで集計。別の形態で使えば別の欄が増える。0番は空き用。
-    counts = [0] * (len(VOCAB) + 1)
+    counts = [0] * HISTORY_SIZE
     for original, played, form, pp in history:
         counts[played] += 1
     result = [compress(n) for n in counts]"""
 
     # 未使用カードの値は compress(0) = 0.0 なので、最初から0で埋める。
-    result = [0.0] * (len(VOCAB) + 1)
+    result = [0.0] * HISTORY_SIZE
 
     # 直前の相手ターンに実際に登場したカードだけ数える。
     counts = {}
@@ -308,6 +308,31 @@ class EmbeddingPolicyWithBaseline(EmbeddingPolicy):
         init_value_net(self, context_width)
 
 
+def upgrade_rotation_weights(state):
+    """Keep old H2 weights for retained IDs, zero new cards and their history counts."""
+    key = "card_embedding.weight"
+    if key not in state or state[key].shape[0] != HISTORY_SIZE:
+        return
+    new = [n for i, n in VOCAB.items() if n < HISTORY_SIZE and
+           (i // 100000 == 111 or i in {10221120, 90001120, 90001130, 90001140,
+                                         90032110, 90054110, 90054120, 90064220, 90074120, 90074130})]
+    state[key] = torch.nn.functional.pad(state[key], (0, 0, 0, len(VOCAB)+1-HISTORY_SIZE))
+    state[key][new] = 0
+    for name in ("net.0.weight", "value_net.0.weight"):
+        if name in state:
+            state[name][:, [415+n for n in new]] = 0
+
+    # The bundled checkpoints have one hidden value layer. The two
+    # additional ReLU layers are identities on its nonnegative output.
+    last = state.get("value_net.2.weight")
+    if last is not None and last.shape == (1, 64) and "value_net.4.weight" not in state:
+        state["value_net.6.weight"] = last
+        state["value_net.6.bias"] = state["value_net.2.bias"]
+        for layer in (2, 4):
+            state[f"value_net.{layer}.weight"] = torch.eye(64, dtype=last.dtype, device=last.device)
+            state[f"value_net.{layer}.bias"] = last.new_zeros(64)
+
+
 def expand_candidate_weights(state, model, count):
     """同じexinモデルからの追加学習用。既存のカード詳細の直前にゼロ列を挿入する。"""
     weights = state["net.0.weight"]
@@ -561,6 +586,7 @@ def main():
         else:
             # 生の state_dict を保存した従来ファイルにも対応する。
             state = checkpoint
+        upgrade_rotation_weights(state)
         expand_candidate_weights(state, model, EXTRA_WIDTH[args.candidate_features])
         model.load_state_dict(state, strict=True)
 
