@@ -188,6 +188,17 @@ class RoundWriter:
         self.pos = 0
         self.compress = os.getenv("WB_COMPRESS_FUSION", "0") == "1"
 
+    def reserve_h2(self, n, rows):
+        """Reserve a replay slice before encoding. Fall back to pack on overflow."""
+        pos = self.pos
+        mid = pos + n*1140
+        end = mid + rows*148
+        if self.dst is None or self.compress or end > self.dst.numel():
+            return None
+        self.pos = end
+        cs, ms = (n, 1140), (rows, 148)
+        return self.dst[pos:mid].view(cs), self.dst[mid:end].view(ms), (pos, cs, ms)
+
     def pack(self, parts, sizes):
         from rollout_workers import PackedRows
         c, m = parts[0]

@@ -43,3 +43,27 @@ class BatchTests(unittest.TestCase):
         np.testing.assert_array_equal(m, np.concatenate([obs.moves for obs in refs]))
         with self.assertRaises(ValueError):
             write_group(states, c, m[:-1])
+
+    def test_replay(self):
+        import torch
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import compact_rows as cr
+        import opponent_pool as pool
+        args = SimpleNamespace(seed=3, p1="p1.json", p2="p2.json", opponent_action="argmax")
+        model = pool.tp.EmbeddingPolicy(1288)
+        for capacity in (4000, 2**22):
+            results = []
+            for mode in ("0", "1"):
+                buf = torch.empty(1, capacity)
+                pool.init_worker([model, model], buf)
+                with patch.dict("os.environ", WB_DIRECT_ROWS=mode):
+                    result = pool.play(0, [(-1,-1), (0,1), (-1,-1)], args, False, 0)
+                    results.append(cr.receive(result, buf, 0))
+            (a, x), (b, y) = results
+            self.assertEqual(x, y)
+            self.assertEqual(len(a), len(b))
+            for (da, pa, ca), (db, pb, cb) in zip(a, b):
+                self.assertEqual((da, ca), (db, cb))
+                for left, right in zip(pa, pb):
+                    np.testing.assert_array_equal(left, right)

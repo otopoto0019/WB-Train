@@ -166,12 +166,16 @@ def _play(first, assignments, args, logging, slot):
             has_layout = any(layouts)
             if isinstance(states[0].observation, native_env.PendingFeatures):
                 stored = [t.observation.count for t in states]
-                contexts = torch.empty((len(states), 1140), dtype=torch.float32)
-                moves = torch.empty((sum(stored), 148), dtype=torch.float32)
+                shared = writer.reserve_h2(len(states), sum(stored)) if key == 0 else None
+                if shared is not None:
+                    contexts, moves, packed = shared
+                else:
+                    contexts = torch.empty((len(states), 1140), dtype=torch.float32)
+                    moves = torch.empty((sum(stored), 148), dtype=torch.float32)
                 native_env.write_group(states, contexts, moves)
-                if key == 0 or has_layout:
+                if has_layout or (key == 0 and shared is None):
                     parts = list(zip(contexts, moves.split(stored)))
-                if key == 0:
+                if key == 0 and shared is None:
                     contexts, moves, packed = writer.pack(parts, stored)
             else:
                 parts = [encode(t, model) for t in states]
