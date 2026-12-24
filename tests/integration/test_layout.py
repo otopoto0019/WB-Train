@@ -15,9 +15,9 @@ from wb.training.config import resolve
 
 
 class LayoutTests(TestCase):
-    def test_legacy_identity(self):
+    def test_set_11_input_identity(self):
         self.assertEqual(schema()["sha256"],
-                         "575543fb3251561abde27669164969381f2a052c774a9d618804378b156d75f9")
+                         "adde4242404c4e382019be3ce07eb7e39a6c3b58bbdd0f6e7509c0dff53171fa")
 
     def test_changed_input_is_detected(self):
         original = Path.read_text

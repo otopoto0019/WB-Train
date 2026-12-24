@@ -6,11 +6,11 @@ import secrets
 from dataclasses import dataclass, field
 
 from wb.game.catalog import (
-    CARDS, EFFECTS, ROOT, deck, implemented, CHOICES, ADDITIONAL, CARDS_HANDLED,
+    SNOW_FESTA, CARDS, EFFECTS, ROOT, deck, implemented, CHOICES, ADDITIONAL, CARDS_HANDLED,
     ALTERNATE, FORM_PARENT, ENHANCES, top_matching_index, living_followers,
 )
 from wb.game.effects import (
-    remaining_effects, chosen_effects, late_events, fusion, board_effects,
+    snow_festa, remaining_effects, chosen_effects, late_events, fusion, board_effects,
     expansion_events, rotation_more, target_cards, extra_cards,
 )
 from wb.game import card_modes, amulets
@@ -120,6 +120,21 @@ class Player:
     own_turn: bool = False
     heal_penalty_used: bool = False
 
+    damaged: bool = False
+    attack_healed: bool = False
+    alice_used: bool = False
+
+    def __setattr__(self, key, value):
+        # Some older effects subtract HP directly instead of calling damage().
+        hit = key == 'hp' and self.own_turn and value < self.hp
+        object.__setattr__(self, key, value)
+        if hit:
+            self.damaged = True
+            if 11154112 in self.crests:
+                bat = self.game.summon(self, 90051120)
+                if bat:
+                    bat.rush = True
+
     def damage(self,amount,source=None):
         if amount>0:
             self.hp-=amount
@@ -130,7 +145,15 @@ class Player:
         if restored<=0:return
         self.hp+=restored
         if self.own_turn:
+            for a in self.amulets:
+                if a.id == 90064220:
+                    for v in self.board:
+                        snow_festa.buff(v, 1)
             for ally in list(self.board):
+                if ally.id == 11162110:
+                    q = self.game.players[1-self.game.active]
+                    expansion_events.hit(self.game, q.board, 3, ally)
+                    self.game.deaths(self, q)
                 if ally.id==10563110:self.game.summon(self,10061120)
                 if ally.id==10963110:
                     q=self.game.players[1-self.game.active]
@@ -213,7 +236,7 @@ class Game:
         CARDS[key]=dict(CARDS[abs(key)],abilities="")
         v.id=key
         for attr in ('hidden','rush','drain','bane','aura','intimidate','barrier','storm',
-                     'granted_ward','attack_locked','vanish_at_end','last_words'):setattr(v,attr,False)
+                     'granted_ward','attack_locked','vanish_at_end','last_words','blizzard','ignore_ward','requires_overflow'):setattr(v,attr,False)
         v.revivals=0;v.attack_limit=1;v.spent=v.attacks>=1
         v.on_buff=None
 
@@ -236,7 +259,8 @@ class Game:
         for attr in ('rush','bane','storm','granted_ward'):
             if getattr(c,attr,False):setattr(unit,attr,True)
         unit.hidden='【潜伏】' in CARDS[c]['abilities'].splitlines()
-        unit.barrier='【バリア】' in CARDS[c]['abilities'].splitlines()
+        unit.snowman = bool(getattr(c, 'snowman', False))
+        unit.barrier=bool(getattr(c, 'barrier', False)) or '【バリア】' in CARDS[c]['abilities'].splitlines()
         return unit
 
     def transform_unit(self,p,k,c):
@@ -256,6 +280,7 @@ class Game:
         p.acted=p.evidence_acted=p.crest_pp=False
         p.crest_evolved=p.orca_given=False
         p.experiment_storm=False
+        p.damaged = p.attack_healed = p.alice_used = False
         p.own_turn=True
         p.heal_penalty_used=False
         self.players[1-self.active].own_turn=False
@@ -275,6 +300,8 @@ class Game:
             u.spent=u.fresh=False
             u.attacks=0
             u.spell_used=False
+        if 11134112 in p.crests:
+            snow_festa.summon(self, p, snow_festa.ONION)
         if 11012312 in p.crests:self.summon(p,11012110)
         if 11064112 in p.crests:self.summon(p,90061140)
         if 11063312 in p.crests:p.heal(1);self.to_hand(p,90001210)
@@ -302,7 +329,7 @@ class Game:
         for j,a in enumerate(p.amulets):
             charge=amulets.RULES[a.id][1]
             if a.used or charge is None or p.pp<charge:continue
-            if a.id in (10001210,10763210):
+            if a.id in (10001210,10763210,11144122):
                 targets=[k for k,v in enumerate(q.board) if not v.hidden and not v.aura and "【オーラ】" not in CARDS[v.id]["abilities"].splitlines()]
             elif a.id==10002210:targets=range(len(p.board))
             elif a.id in (10602210,10761210,10703210):targets=range(len(p.hand))
@@ -333,7 +360,7 @@ class Game:
             if i in target_cards.IDS:
                 out.extend(target_cards.options(p,q,j,selectable))
                 continue
-            if i in (10653310,90021350):
+            if i in (10653310,90021350,11103310):
                 out.extend(("play",j,k) for k in (0,1))
                 continue
             if i==10531310:
@@ -361,13 +388,15 @@ class Game:
                     out.extend(self.evolution_moves("super",j,u,p,selectable))
             if u.spent or u.attack_locked or u.id in (10523110,11064120):
                 continue
+            if getattr(u, 'requires_overflow', False) and p.maxpp < 7:
+                continue
             storm=u.storm or "【疾走】" in CARDS[u.id]["abilities"].splitlines()
-            blockers=[] if u.id in (10851110,10944110) else guards
+            blockers=[] if u.id in (10851110,10944110,11124110) or getattr(u, 'ignore_ward', False) else guards
             if not u.fresh or storm or u.evo or u.rush or "【突進】" in CARDS[u.id]["abilities"].splitlines():
                 out.extend(("attack",j,k) for k in (blockers or visible))
             if not blockers and (storm or not u.fresh):
                 out.append(("attack",j,-1))
-        return out
+        return snow_festa.lloyd_targets(p, q, out, ENEMY_TARGET)
 
     def evolution_moves(self,action,j,unit,player,enemies):
         if chosen_effects.domain(unit.id,action):
@@ -397,6 +426,12 @@ class Game:
         return [(action,j,*selection) for selection in combinations(targets,min(count,len(targets)))]
 
     def evolution_triggers(self,p,u):
+        if (p.own_turn and 11104112 in p.crests and not p.alice_used
+                and CARDS[u.id]['class'] == 'ニュートラル'):
+            p.alice_used = True
+            for v in list(p.board):
+                snow_festa.buff(v, 1)
+            p.ep = min(2, p.ep+1)
         if u.id==10461120:u.attack_locked=True
         from wb.game.mechanics import modified
         q=self.players[1] if p is self.players[0] else self.players[0]
@@ -473,6 +508,7 @@ class Game:
                 for k,c in enumerate(p.hand):
                     if c==10673310:
                         card=late_events.modified(c,'discount',1);card.temporary=getattr(c,'temporary',0)+1;p.hand[k]=card
+            snow_festa.entry(self,p,unit,was_played)
             extra_cards.on_entry(self,p,unit)
             if was_played and 10974112 in p.crests and not p.crest_evolved:
                 p.crest_evolved=True;evolve(unit)
@@ -501,6 +537,7 @@ class Game:
                 for leader in (p,q):
                     for watcher in list(leader.board):
                         if watcher.id==10553110:leader.heal(1)
+            snow_festa.death(self,owner,other,unit)
             event(self,"death",owner,other,unit.id,unit)
             for _ in range(unit.revivals):self.summon(owner,unit.id)
             if unit.id in (10001120,10021120):self.draw(owner)
@@ -551,6 +588,7 @@ class Game:
             for a in p.amulets:
                 if a.id==10072210:self.to_hand(p,90071110)
             for u in list(p.board):event(self,"end",p,q,u.id,u)
+            snow_festa.end(self,p,q)
             if p.hp<=12:
                 from wb.game.mechanics import modified
                 for k,c in enumerate(p.hand):
@@ -609,9 +647,13 @@ class Game:
                 boost_hand(p)
                 for unit in p.board:
                     if unit.id==10572120:evolve(unit)
+            watchers = [v for v in p.board if v.id == 11114120]
             if suppressed:
                 ally=self.summon(p,i)
                 if ally:evolve(ally)
+            elif i in SNOW_FESTA:
+                snow_festa.play(self, p, q, i, m[1], m[2:], paid)
+                self.deaths(p, q)
             elif i in chosen_effects.PLAY:
                 chosen_effects.resolve(self,p,q,i,"play",m[1],m[2:])
             elif i in card_modes.IDS:
@@ -764,6 +806,9 @@ class Game:
                     if ally.id==10571120:
                         for enemy in q.board:enemy.damage(3, source=ally)
                         self.deaths(p,q)
+            for watcher in watchers:
+                expansion_events.hit(self, q.board, 2, watcher)
+                self.deaths(p, q)
             if matching_cost:
                 for a in list(p.amulets):
                     if a.id==10503210 and a is not getattr(self,"new_amulet",None):amulets.decrease(self,p,q,a,1)
@@ -794,7 +839,10 @@ class Game:
             if super_evo and u.id==10062110:
                 for enemy in list(q.board):
                     if enemy.hp<=3:self.banish(q,enemy)
-            if chosen_effects.domain(u.id,op):chosen_effects.resolve(self,p,q,u.id,op,m[1],m[2:],u)
+            if u.id in SNOW_FESTA:
+                snow_festa.evolution(self, p, q, u, m[2:])
+                self.deaths(p, q)
+            elif chosen_effects.domain(u.id,op):chosen_effects.resolve(self,p,q,u.id,op,m[1],m[2:],u)
             elif u.id in card_modes.EVO:card_modes.apply(self,p,q,u.id,u,m[2:],True)
             elif u.id in (10712120,10552120,11002110,10731120,10752110,10831110,10923110) or (u.id==10764120 and super_evo):
                 board_effects.targeted(self,p,q,u,q.board[m[2]] if len(m)>2 else None)
@@ -830,6 +878,7 @@ class Game:
             u.hidden=False
             if m[2]<0:p.face=True
             defender=q.board[m[2]] if m[2]>=0 else None
+            snow_festa.attack(self, p, q, u, defender)
             if u.id==10843110:
                 u.barrier=True
                 if defender:u.attack_limit=max(2,u.attack_limit);u.spent=u.attacks>=u.attack_limit
@@ -885,7 +934,7 @@ class Game:
         if m[0]=="fuse":return f"融合 手札{m[1]+1} {name(p.hand[m[1]])} ← "+ "・".join(f"手札{k+1}" for k in m[2:])
         if m[0]=="act":
             card=p.amulets[m[1]].id
-            zone={10763210:"敵軍",10761210:"手札",10001210:"敵軍",10602210:"手札",10002210:"自軍"}.get(card,"")
+            zone={11144122:"敵軍",10763210:"敵軍",10761210:"手札",10001210:"敵軍",10602210:"手札",10002210:"自軍"}.get(card,"")
             return "アクト "+name(card)+(f" → {zone}{m[2]+1}" if len(m)>2 else "")
         if m[0]=="end":return "ターン終了"
         if m[0]=="extra":return "エクストラPP"
@@ -894,7 +943,7 @@ class Game:
             return f"手札{m[1]+1} {name(i)} → {target_cards.label(p,i,m[2:])}"
         if m[0]=="play" and len(m)==3:
             i=p.hand[m[1]]
-            kind={10653310:"モード",90021350:"モード",10531310:"手札",10052310:"自軍",10632310:"自軍",10012310:"自軍"}.get(i,"敵")
+            kind={11103310:"モード",10653310:"モード",90021350:"モード",10531310:"手札",10052310:"自軍",10632310:"自軍",10012310:"自軍"}.get(i,"敵")
             return f"手札{m[1]+1} {name(i)} → {kind}{m[2]+1}"
         if m[0]=="play":
             return f"手札{m[1]+1} {name(p.hand[m[1]])} をプレイ"+(f" → 敵{m[2]+1}" if len(m)>2 else "")

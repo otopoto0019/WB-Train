@@ -18,6 +18,13 @@ PLAY.update({10663210:'field',10664120:'field',90064320:'field',90014330:'unevol
 SUPER[10664110]='field'
 EVOLVE.update({10861110:'enemy',11064120:'enemy'})
 
+PLAY.update({11101310:'hand_follower', 11102310:'enemy_or_leader', 11103110:'enemy',
+             11104110:'enemy', 11112110:'ally', 11112310:'enemy', 11113310:'own_field',
+             11122310:'enemy', 11131310:'enemy', 11132310:'ally', 11141110:'enemy',
+             11143310:'hand', 11151120:'enemy', 11151310:'enemy', 11163310:'hand'})
+EVOLVE.update({11102110:'ally', 11103110:'enemy', 11142120:'enemy', 11152110:'enemy', 11164120:'enemy'})
+SUPER[11172120] = 'artifact_hand'
+
 def domain(i,action):
     if action=='play':return PLAY.get(i)
     if action=='super' and i in SUPER:return SUPER[i]
@@ -29,7 +36,10 @@ def options(p,q,i,action,j,selectable):
     if i==10734110 and not any(amulets.STACK.get(a.id)=='土' and a.count>=1 for a in p.amulets):return [(action,j)]
     if (i==10914110 and p.combo>=2 or i==10972110 and len(p.deck)!=len(set(p.deck)) or i==11022120 and not p.amulets):
         return [(action,j)]
-    if zone in ('ally','experiment','golem','unevolved'):
+    if zone == 'own_field':
+        keys = [('自軍', k) for k in range(len(p.board))]
+        keys.extend(('自陣アミュレット', k) for k in range(len(p.amulets)))
+    elif zone in ('ally','experiment','golem','unevolved'):
         keys=[('自軍',k) for k,v in enumerate(p.board) if (action=='play' or k!=j or zone!='ally') and (zone!='unevolved' or not v.evo) and (zone!='experiment' or abs(v.id)==10931110) and (zone!='golem' or 'ゴーレム' in CARDS[v.id]['traits'])]
     elif 'hand' in zone:
         keys=[('手札',k) for k,c in enumerate(p.hand) if not(action=='play' and k==j)
@@ -43,7 +53,7 @@ def options(p,q,i,action,j,selectable):
         if zone=='field':
             keys.extend(('自陣アミュレット',k) for k in range(len(p.amulets)))
             keys.extend(('敵陣アミュレット',k) for k,a in enumerate(q.amulets) if amulets.enemy_selectable(a))
-    count={10664120:3,10502110:3,10844120:2}.get(i,1)
+    count={11141110:2,10664120:3,10502110:3,10844120:2}.get(i,1)
     if action != "play" or CARDS[i]["type"] != "スペル":
         count=min(count,len(keys))
     return [(action,j,*selection) for selection in combinations(keys,count)]

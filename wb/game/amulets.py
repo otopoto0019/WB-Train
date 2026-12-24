@@ -89,6 +89,9 @@ PERMANENT={10001210,10602210,10562210,10762210,10963210,10002210}
 RULES.update({i:(0,int(i==10963210)) for i in PERMANENT})
 RULES[11002210]=(3,None)
 
+PERMANENT.update({11144122, 90064220})
+RULES.update({11144122: (0, 0), 90064220: (0, None)})
+
 def permanent_act(g,p,q,a,targets):
     if a.id==10163220:
         destroy(g,p,q,a)
@@ -112,7 +115,9 @@ def permanent_act(g,p,q,a,targets):
         else:
             if targets:p.deck.insert(g.rng.randrange(len(p.deck)+1),p.hand.pop(targets[0]))
             g.draw(p)
-    if a.id==10763210 and targets:q.board[targets[0]].damage(2);g.deaths(p,q)
+    if a.id in (10763210, 11144122) and targets:
+        q.board[targets[0]].damage(3 if a.id == 11144122 else 2)
+        g.deaths(p,q)
     if a.id==10602210 and targets and q.deck:p.hand[targets[0]]=g.rng.choice(q.deck)
     if a.id==10002210 and targets:p.board[targets[0]].rush=True
     if a.id==10562210:

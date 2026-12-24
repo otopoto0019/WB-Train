@@ -5,6 +5,32 @@ from pathlib import Path
 import torch
 
 from wb.models import policy
+from wb.environment.python_env import HISTORY_SIZE, VOCAB
+
+
+def upgrade_rotation_weights(state):
+    """Keep old H2 weights for retained IDs, zero new cards and their history counts."""
+    key = "card_embedding.weight"
+    if key not in state or state[key].shape[0] != HISTORY_SIZE:
+        return
+    new = [n for i, n in VOCAB.items() if n < HISTORY_SIZE and
+           (i // 100000 == 111 or i in {10221120, 90001120, 90001130, 90001140,
+                                         90032110, 90054110, 90054120, 90064220, 90074120, 90074130})]
+    state[key] = torch.nn.functional.pad(state[key], (0, 0, 0, len(VOCAB)+1-HISTORY_SIZE))
+    state[key][new] = 0
+    for name in ("net.0.weight", "value_net.0.weight"):
+        if name in state:
+            state[name][:, [415+n for n in new]] = 0
+
+    # The bundled checkpoints have one hidden value layer. The two
+    # additional ReLU layers are identities on its nonnegative output.
+    last = state.get("value_net.2.weight")
+    if last is not None and last.shape == (1, 64) and "value_net.4.weight" not in state:
+        state["value_net.6.weight"] = last
+        state["value_net.6.bias"] = state["value_net.2.bias"]
+        for layer in (2, 4):
+            state[f"value_net.{layer}.weight"] = torch.eye(64, dtype=last.dtype, device=last.device)
+            state[f"value_net.{layer}.bias"] = last.new_zeros(64)
 
 
 def expand_candidate_weights(state, model, count):
@@ -83,6 +109,7 @@ def load_model(path):
             depth=depth,
         )
 
+    upgrade_rotation_weights(state)
     model.load_state_dict(state, strict=True)
     model.hierarchical = data.get("hierarchical_fusion", False)
 

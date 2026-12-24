@@ -4,7 +4,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from wb.environment.python_env import VOCAB
+from wb.environment.python_env import HISTORY_SIZE, VOCAB
 
 # 履歴は全件をカード別に数え、さらに直近4件の順番と詳細も残す。
 # カード番号はカテゴリなので履歴では各ビットに分け、数の大小を強さに見立てない。
@@ -25,13 +25,13 @@ def compress(value):
 
 def history_features(history):
     """# 使用形態のIDで集計。別の形態で使えば別の欄が増える。0番は空き用。
-    counts = [0] * (len(VOCAB) + 1)
+    counts = [0] * HISTORY_SIZE
     for original, played, form, pp in history:
         counts[played] += 1
     result = [compress(n) for n in counts]"""
 
     # 未使用カードの値は compress(0) = 0.0 なので、最初から0で埋める。
-    result = [0.0] * (len(VOCAB) + 1)
+    result = [0.0] * HISTORY_SIZE
 
     # 直前の相手ターンに実際に登場したカードだけ数える。
     counts = {}

@@ -198,8 +198,8 @@ V amulets_permanent_act(V g, V p, V q, V a, V targets) {
             Game_draw(g, p);
         }
     }
-    if (((a.at("id") == 10763210) && targets)) {
-        deal_damage(q.at("board").at(targets.at(0)), 2);
+    if ((a.at("id") == 10763210 || a.at("id") == 11144122) && targets) {
+        deal_damage(q.at("board").at(targets.at(0)), a.at("id") == 11144122 ? 3 : 2);
         Game_deaths(g, p, q);
     }
     if (((a.at("id") == 10602210) && targets && q.at("deck"))) {

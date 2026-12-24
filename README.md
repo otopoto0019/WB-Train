@@ -3,6 +3,14 @@
 混合自己対戦の入口は [train.py](train.py) です。既存の `train_pool.py`、
 `train_policy.py`、`train_cpu_rollout.py`、`compare.py`、`focus.py` も使えます。
 
+## 第11弾のローテーション
+
+[Deck Portal のカード一覧](https://shadowverse-wb.com/ja/deck/cardslist/?battle_format=1) に基づき、第11弾「トゥインクル・スノーフェスタ」全78枚を追加し、第5弾「花酔遊戯」全76枚を除外しました。デッキに採用できるのはベーシック、第6〜11弾と「ストームブラスト」の計518枚です。「暗闘のニンジャマスター」は個別データの `is_include_rotation` が false のため、「密やかな侵入」で場に出すカードとして扱います。
+
+Python版は `data/cards/pool.zip`、単体C++版は `native/simulator` の組み込み定義を参照します。以前のビルドを使っている場合は再ビルドしてください。`python -m unittest tests.game.test_snow_festa tests.game.test_simulator` でデッキ検証、代表的なカード効果、両実装の対戦結果を確認できます。
+
+`data/cards/vocabulary.json` はカードIDを学習用の番号順に並べたものです。第10弾時点から継続するカードの番号と、H2の履歴625列を維持しています。625番以降にはプレイされないクレストと信仰の効果だけを割り当てています。同梱の旧モデルを `compare.py` や `train_policy.py --load` で読み込むと、新しいカードの埋め込みと対応する履歴列の重みをゼロで初期化します。
+
 ## セットアップ
 
 プロジェクト直下で実行します。CUDA 学習には対象 GPU に対応した PyTorch が必要です。

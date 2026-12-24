@@ -115,6 +115,9 @@ WB_RECORD(GameState, WB_FIELDS)
     X(bool, face, "face", false)                                                                        \
     X(bool, last_face, "last_face", false)                                                              \
     X(bool, own_turn, "own_turn", false)                                                                \
+    X(bool, damaged, "damaged", {})                                                                     \
+    X(bool, attack_healed, "attack_healed", {})                                                         \
+    X(bool, alice_used, "alice_used", {})                                                               \
     X(bool, heal_penalty_used, "heal_penalty_used", false)
 WB_RECORD(PlayerState, WB_FIELDS)
 #undef WB_FIELDS
@@ -125,6 +128,11 @@ WB_RECORD(PlayerState, WB_FIELDS)
     X(int, hp, "hp", {})                                                                                \
     X(int, owner, "owner", {})                                                                          \
     X(int, orca_bonus, "orca_bonus", {})                                                                \
+    X(bool, ignore_ward, "ignore_ward", {})                                                             \
+    X(bool, blizzard, "blizzard", {})                                                                   \
+    X(bool, snowman, "snowman", {})                                                                     \
+    X(bool, requires_overflow, "requires_overflow", {})                                                 \
+    X(int, gift_step, "gift_step", {})                                                                  \
     X(int, amulet_step, "amulet_step", {})                                                              \
     X(bool, on_evolution, "on_evolution", {})                                                           \
     X(bool, double_attack, "double_attack", {})                                                         \
@@ -167,6 +175,8 @@ WB_RECORD(AmuletState, WB_FIELDS)
 #undef WB_FIELDS
 
 #define WB_FIELDS(X)                                                                                    \
+    X(OptionalInt, snowman, "snowman", {})                                                              \
+    X(OptionalInt, barrier, "barrier", {})                                                              \
     X(OptionalInt, boosts, "boosts", {})                                                                \
     X(OptionalInt, attack_bonus, "attack_bonus", {})                                                    \
     X(OptionalInt, health_bonus, "health_bonus", {})                                                    \

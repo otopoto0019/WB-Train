@@ -4,7 +4,7 @@ import torch
 from wb.environment.python_env import encode_model_input
 from wb.features.action import EXTRA_WIDTH
 from wb.features.encoder import history_features, inputs
-from wb.models.checkpoint import expand_candidate_weights
+from wb.models.checkpoint import expand_candidate_weights, upgrade_rotation_weights
 from wb.models.policy import EmbeddingPolicy, Policy
 from wb.models.value import EmbeddingPolicyWithBaseline, PolicyWithBaseline
 
@@ -49,6 +49,7 @@ def create_model(first, args, parser):
         else:
             # 生の state_dict を保存した従来ファイルにも対応する。
             state = checkpoint
+        upgrade_rotation_weights(state)
         expand_candidate_weights(state, model, EXTRA_WIDTH[args.candidate_features])
         model.load_state_dict(state, strict=True)
 

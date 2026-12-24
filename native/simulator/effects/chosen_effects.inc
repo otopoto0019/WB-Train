@@ -31,7 +31,11 @@ V chosen_effects_options(V p, V q, V i, V action, V j, V selectable) {
          ((i == 11022120) && (!p.at("amulets"))))) {
         return seq({seq({action, j})});
     }
-    if ((seq({"ally", "experiment", "golem", "unevolved"})).has(zone)) {
+    if (zone == "own_field") {
+        keys = seq();
+        for (int n = 0; n < p.at("board").size(); ++n) keys.append(seq({"自軍", n}));
+        for (int n = 0; n < p.at("amulets").size(); ++n) keys.append(seq({"自陣アミュレット", n}));
+    } else if ((seq({"ally", "experiment", "golem", "unevolved"})).has(zone)) {
         keys = ([&]() {
             V tmp4 = seq();
             {
@@ -119,7 +123,7 @@ V chosen_effects_options(V p, V q, V i, V action, V j, V selectable) {
             }()));
         }
     }
-    amount_count = (dict({{10664120, 3}, {10502110, 3}, {10844120, 2}})).get(i, 1);
+    amount_count = (dict({{11141110, 2}, {10664120, 3}, {10502110, 3}, {10844120, 2}})).get(i, 1);
     if (((action != "play") || (CARDS.at(i).at("type") != "スペル"))) {
         amount_count = std::min<V>({V(amount_count), V(length(keys))});
     }

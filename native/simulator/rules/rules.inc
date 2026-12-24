@@ -1,4 +1,5 @@
 #include "battle.inc"
+#include "../effects/snow_festa.inc"
 #include "../effects/amulets.inc"
 #include "mechanics.inc"
 #include "card_modes.inc"

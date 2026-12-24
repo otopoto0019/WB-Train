@@ -77,6 +77,12 @@ class Simulator {
     void assign(V obj, V name, V value) {
         V old = obj.get(name);
         obj.put(name, value);
+        if (name == "hp" && value < old && obj.at("kind") == "player" && obj.at("own_turn")) {
+            obj.put("damaged", true);
+            if (obj.at("crests").has(11154112))
+                if (V bat = Game_summon(game, obj, 90051120))
+                    bat.put("rush", true);
+        }
         if ((name == "hp" || name == "atk") && old.kind != V::Nil && value > old && obj.get("on_buff")) {
             V p = owner(obj);
             if (!p.at("own_turn") || obj.get("buff_turn") == p.at("turn"))
