@@ -19,7 +19,7 @@ import feature_backend
 import compare
 import gpu_train as gpu
 import train_policy as tp
-from native_env import Environment as ShadowverseEnv, TrainingLog as LoggedEnv, rollout_class
+from native_env import Environment as ShadowverseEnv, TrainingLog as LoggedEnv, rollout_class, advance_group
 from rollout_workers import TOTALS, PAIRS
 from split_logits import split_logits
 
@@ -207,9 +207,7 @@ def _play(first, assignments, args, logging, slot):
                         env.entropy_total += h
                         env.normalized_entropy_total += h / math.log(size)
                         env.entropy_count += 1
-            for n, choice in zip(numbers, choices):
-                game = active[n]
-                game[1] = game[0].step(choice)
+            advance_group(active, numbers, choices)
     return rounds, finished
 
 

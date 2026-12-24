@@ -275,3 +275,27 @@ def profile_native(directory):
             writer.writerow(["stage", "calls", "total_ns"])
             writer.writerows(zip(("step", "apply", "legal", "features"), calls, ns))
     Finalize(None, save, exitpriority=11)
+
+
+def advance_group(active, numbers, choices):
+    """Mixed worker only. Logging and older libraries use single steps."""
+    n = len(numbers)
+    if len(choices) != n:
+        raise ValueError("one action per game required")
+    if n < 2 or not hasattr(active[numbers[0]][0], "_decision") or not hasattr(lib, "wb_step_batch"):
+        for number, choice in zip(numbers, choices):
+            game = active[number]
+            game[1] = game[0].step(choice)
+        return
+    batch = lib.wb_step_batch
+    batch.argtypes = [ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_int), ct.POINTER(Frame), ct.c_size_t]
+    games = [active[number] for number in numbers]
+    handles = (ct.c_void_p * n)(*(g[0]._handle for g in games))
+    actions = (ct.c_int * n)(*choices)
+    frames = (Frame * n)()
+    if not batch(handles, actions, frames, n):
+        raise RuntimeError(lib.wb_error().decode())
+    for game, frame in zip(games, frames):
+        env = game[0]
+        env._count, env._done = frame.count, frame.winner >= 0
+        game[1] = env._decode(frame)

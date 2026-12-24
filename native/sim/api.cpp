@@ -160,3 +160,15 @@ void wb_timing(int enabled, uint64_t *calls, uint64_t *ns) {
     t = {};
     t.enabled = enabled != 0;
 }
+
+int wb_step_batch(WBGame *const *games, const int *actions, WBFrame *out, size_t n) {
+    if (!games || !actions || !out) {
+        last_error = "null batch";
+        return 0;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        if (!advance_frame(games[i], actions[i], &out[i], true))
+            return 0;
+    }
+    return 1;
+}
