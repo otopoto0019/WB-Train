@@ -174,3 +174,29 @@ class FlatLossTests(TestCase):
                 torch.testing.assert_close(norm.sum(), total)
             for_grad = lambda x: torch.autograd.grad(x/32, scores)[0]
             torch.testing.assert_close(for_grad(ref), for_grad(loss))
+
+class PrefetchTests(TestCase):
+    def test_background_packing(self):
+        import threading
+        records, rewards = sample()
+        caller = threading.get_ident()
+        threads = []
+        original = compact_rows.prepare
+
+        def pack(*args):
+            threads.append(threading.get_ident())
+            return original(*args, pin=False)
+
+        with ThreadPoolExecutor(1) as prep, ThreadPoolExecutor(1) as backward, \
+                mock.patch.object(compact_rows, "prepare", side_effect=pack):
+            model = PolicyWithBaseline(7, 4)
+            pipe = gpu._BatchBackward(backward, None, model, 2, 4, 0, .01, torch.zeros(()), prep)
+            pipe.consume(records.copy(), list(enumerate(rewards)))
+            self.assertEqual(pipe.finish(), (4, 11))
+            self.assertTrue(threads and caller not in threads)
+        with mock.patch.object(compact_rows, "prepare", side_effect=pack):
+            host, _, n, _, _, _, _, end = gpu._prepare_flat(records, rewards)
+        sizes, actions, values = compact_rows.unpack_targets(host, end, n)
+        self.assertEqual(sizes.tolist(), [3, 2, 4, 2])
+        self.assertEqual(actions.tolist(), [2, 1, 3, 1])
+        self.assertEqual(values.tolist(), [1, 1, -1, -1])

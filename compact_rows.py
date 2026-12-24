@@ -67,7 +67,7 @@ def transfer(host, device, copied, stream):
 
 def pack_training(host, cut, dim, rows, targets):
     data = host.numpy()
-    data[:cut].reshape(len(rows), -1)[:] = np.asarray([r.context for r in rows])
+    np.concatenate([r.context for r in rows], out=data[:cut])
     count = sum(len(r.moves) for r in rows)
     end = cut + count * dim
     np.concatenate([r.moves for r in rows], out=data[cut:end].reshape(count, dim))
@@ -86,19 +86,33 @@ def unpack_targets(batch, end, n):
     return lengths, choices, batch[start+4*n:]
 
 
-def tensors(rows, device, compact=False, targets=None):
+def expanded(rows, compact):
     if not compact and any(r.layout for r in rows):
         from fusion_rows import expand
-        rows = [CompactRow(r.context, expand(r.moves, r.layout)) for r in rows]
+        return [CompactRow(r.context, expand(r.moves, r.layout)) for r in rows]
+    return rows
+
+
+def prepare(rows, compact, targets, pool=None, *, pin=True):
+    """CPU-only packing. Queued buffers use PyTorch's pinned allocator."""
+    rows = expanded(rows, compact)
+    n, m = len(rows), sum(len(r.moves) for r in rows)
+    width, dim = rows[0].context.size, rows[0].moves.shape[1]
+    cut = n * width
+    total = cut + m*dim
+    if targets is not None:
+        total += total % 2 + 5*n
+    if pool is None:
+        host = torch.empty(total, dtype=torch.float32, device="cpu", pin_memory=pin)
+        copied = None
+    else:
+        host, copied = pool.acquire(total)
+    end = pack_training(host, cut, dim, rows, targets)
+    return host, copied, n, m, width, dim, cut, end
+
+
+def tensors(rows, device, compact=False, targets=None, prepared=None):
     if torch.device(device).type == "cuda":
-        # One pinned allocation and DMA per chunk. PyTorch caches pinned
-        # storage and tracks the copying stream before reusing the block.
-        n, m = len(rows), sum(len(r.moves) for r in rows)
-        width, dim = rows[0].context.size, rows[0].moves.shape[1]
-        cut = n * width
-        total = cut + m*dim
-        if targets is not None:
-            total += total % 2 + 5*n
         if torch.device(device).index is None:
             device = torch.device("cuda", torch.cuda.current_device())
         if getattr(_staging, "device", None) != torch.device(device):
@@ -106,13 +120,17 @@ def tensors(rows, device, compact=False, targets=None):
             _staging.stream = (torch.cuda.Stream(device=device)
                                if os.getenv("WB_COPY_STREAM", "1") == "1" else None)
             _staging.device = torch.device(device)
-        host, copied = _staging.pool.acquire(total)
-        end = pack_training(host, cut, dim, rows, targets)
+        if prepared is None:
+            prepared = prepare(rows, compact, targets, _staging.pool)
+        host, copied, n, m, width, dim, cut, end = prepared
+        if copied is None:
+            copied = torch.cuda.Event()
         batch = transfer(host, device, copied, _staging.stream)
         result = batch[:cut].view(n, width), batch[cut:end].view(m, dim)
         if targets is not None:
             return (*result, *unpack_targets(batch, end, n))
         return result
+    rows = expanded(rows, compact)
     contexts = torch.from_numpy(np.stack([r.context for r in rows])).to(device, non_blocking=True)
     moves = torch.from_numpy(np.concatenate([r.moves for r in rows])).to(device, non_blocking=True)
     return contexts, moves

@@ -4,6 +4,7 @@ import gc
 import time
 import math
 import os
+from threading import BoundedSemaphore
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext
 from io import StringIO
@@ -373,8 +374,14 @@ def training_precision(device):
     return nullcontext()
 
 
+def _prepare_flat(decisions, rewards):
+    rows, games, seats, choices = zip(*decisions)
+    targets = ([len(r) for r in rows], choices, [rewards[i][s] for i, s in zip(games, seats)])
+    return compact_rows.prepare(rows, False, targets)
+
+
 def _backward_chunk(model, device, decisions, final_rewards, count,
-                    entropy_enabled, used_entropy_coef, batch_entropy_sum):
+                    entropy_enabled, used_entropy_coef, batch_entropy_sum, prepared=None):
     # チャンク単位で一時テンソルの参照を手放す。勾配はバッチ全体で累積する。
     entropy_count = 0
     rows, games, seats, choices = zip(*decisions)
@@ -389,7 +396,7 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
         packed_targets = torch.device(device).type == "cuda"
         if packed_targets:
             contexts, moves, lengths, choices_tensor, rewards = compact_rows.tensors(
-                rows, device, compact or share, (sizes, choices, reward_values))
+                rows, device, compact or share, (sizes, choices, reward_values), prepared)
         else:
             contexts, moves = compact_rows.tensors(rows, device, compact=compact or share)
             lengths = sizes
@@ -492,7 +499,9 @@ def _overlap_enabled(args, model):
 class _BatchBackward:
     """One writer for gradients. Only complete games cross the thread boundary."""
 
-    def __init__(self, executor, cuda_stream, model, count, limit, max_rows, coef, entropy_sum):
+    def __init__(self, executor, cuda_stream, model, count, limit, max_rows, coef, entropy_sum, prep=None):
+        self.prep = prep
+        self.slots = BoundedSemaphore(2)
         self.executor = executor
         self.stream = cuda_stream
         self.model = model
@@ -524,7 +533,27 @@ class _BatchBackward:
             return
         if self.games:
             self.early_games += len(rewards)
-        self.tasks.append(self.executor.submit(self._backward, ready, rewards))
+        if (self.prep is None or not isinstance(ready[0][0], compact_rows.CompactRow)
+                or getattr(self.model, "hierarchical", False) or os.getenv("WB_SHARE_FUSION") == "1"):
+            self.tasks.append(self.executor.submit(self._backward, ready, rewards))
+            return
+        for chunk in _chunks(ready, self.limit, self.max_rows):
+            # Never block rollout collection or queue unbounded pinned storage.
+            if self.slots.acquire(blocking=False):
+                pending = self.prep.submit(_prepare_flat, chunk, rewards)
+                self.tasks.append(self.executor.submit(self._consume_prepared, chunk, rewards, pending))
+            else:
+                self.tasks.append(self.executor.submit(self._backward, chunk, rewards))
+
+    @torch.enable_grad()
+    def _consume_prepared(self, chunk, rewards, pending):
+        try:
+            with torch.cuda.stream(self.stream):
+                return _backward_chunk(self.model, self.entropy_sum.device, chunk, rewards,
+                                       self.count, self.coef > 0, self.coef, self.entropy_sum,
+                                       pending.result())
+        finally:
+            self.slots.release()
 
     @torch.enable_grad()
     def _backward(self, ready, rewards):
@@ -556,10 +585,12 @@ class _BatchBackward:
 
 def _train(args, model, optimizer, summary, stream, clip_stats, pools, *, rollout=None):
     with ExitStack() as stack:
-        executor = backward_stream = None
+        executor = backward_stream = prep = None
         if pools and _overlap_enabled(args, model):
             backward_stream = torch.cuda.Stream(device=next(model.parameters()).device)
             stack.callback(backward_stream.synchronize)
+            if _setting("WB_PREFETCH", 0):
+                prep = stack.enter_context(ThreadPoolExecutor(1, thread_name_prefix="batch-pack"))
             executor = stack.enter_context(ThreadPoolExecutor(1, thread_name_prefix="batch-backward"))
             print("同一バッチ内で CPU 対局と GPU 逆伝播を並行実行")
         capture = None
@@ -571,11 +602,11 @@ def _train(args, model, optimizer, summary, stream, clip_stats, pools, *, rollou
                               math.ceil(args.games/args.batch_size))
             stack.callback(capture.close)
         _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
-                    rollout, executor, backward_stream, capture)
+                    rollout, executor, backward_stream, capture, prep)
 
 
 def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
-                rollout, executor, backward_stream, capture):
+                rollout, executor, backward_stream, capture, prep=None):
     if rollout is None:
         rollout = parallel_rollout
     device = next(model.parameters()).device
@@ -624,7 +655,7 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
         if pools:
             if executor is not None and count > 1:
                 pipeline = _BatchBackward(executor, backward_stream, model, count, args.train_chunk,
-                                          max_rows, used_entropy_coef, batch_entropy_sum)
+                                          max_rows, used_entropy_coef, batch_entropy_sum, prep)
             region = capture.region("WB rollout") if capture else nullcontext()
             with torch.no_grad(), region:
                 history, final_rewards = rollout(args, model, start, count, pools, stream, summary,
