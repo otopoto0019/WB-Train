@@ -108,3 +108,15 @@ class Overlap(TestCase):
         run(ref, "0")
         for p, q in zip(model.parameters(), ref.parameters()):
             torch.testing.assert_close(p, q, atol=1e-6, rtol=1e-5)
+
+class TransferTests(TestCase):
+    def test_packed_targets(self):
+        for n in (1, 4):
+            rows = [r[0] for r in sample()[0][:n]]
+            sizes = list(map(len, rows))
+            end = 4*n + 3*sum(sizes)
+            host = torch.empty(end + end % 2 + 5*n)
+            targets = sizes, [2**25+1]*n, [-0.5]*n
+            self.assertEqual(compact_rows.pack_training(host, 4*n, 3, rows, targets), end)
+            for actual, expected in zip(compact_rows.unpack_targets(host, end, n), targets):
+                torch.testing.assert_close(actual, torch.tensor(expected))

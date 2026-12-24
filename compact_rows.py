@@ -26,7 +26,28 @@ def views(packed, sizes):
         raise ValueError("局面数または候補数が一致しません")
 
 
-def tensors(rows, device, compact=False):
+def pack_training(host, cut, dim, rows, targets):
+    data = host.numpy()
+    data[:cut].reshape(len(rows), -1)[:] = np.asarray([r.context for r in rows])
+    count = sum(len(r.moves) for r in rows)
+    end = cut + count * dim
+    np.concatenate([r.moves for r in rows], out=data[cut:end].reshape(count, dim))
+    if targets is not None:
+        sizes, choices, rewards = targets
+        n = len(rows)
+        start = end + end % 2
+        data[start:start+4*n].view(np.int64).reshape(2, n)[:] = sizes, choices
+        data[start+4*n:] = rewards
+    return end
+
+
+def unpack_targets(batch, end, n):
+    start = end + end % 2
+    lengths, choices = batch[start:start+4*n].view(torch.long).view(2, n).unbind()
+    return lengths, choices, batch[start+4*n:]
+
+
+def tensors(rows, device, compact=False, targets=None):
     if not compact and any(r.layout for r in rows):
         from fusion_rows import expand
         rows = [CompactRow(r.context, expand(r.moves, r.layout)) for r in rows]
@@ -36,12 +57,16 @@ def tensors(rows, device, compact=False):
         n, m = len(rows), sum(len(r.moves) for r in rows)
         width, dim = rows[0].context.size, rows[0].moves.shape[1]
         cut = n * width
-        host = torch.empty(cut + m*dim, dtype=torch.float32, pin_memory=True)
-        data = host.numpy()
-        data[:cut].reshape(n, width)[:] = np.asarray([r.context for r in rows])
-        np.concatenate([r.moves for r in rows], out=data[cut:].reshape(m, dim))
+        total = cut + m*dim
+        if targets is not None:
+            total += total % 2 + 5*n
+        host = torch.empty(total, dtype=torch.float32, pin_memory=True)
+        end = pack_training(host, cut, dim, rows, targets)
         batch = host.to(device, non_blocking=True)
-        return batch[:cut].view(n, width), batch[cut:].view(m, dim)
+        result = batch[:cut].view(n, width), batch[cut:end].view(m, dim)
+        if targets is not None:
+            return (*result, *unpack_targets(batch, end, n))
+        return result
     contexts = torch.from_numpy(np.stack([r.context for r in rows])).to(device, non_blocking=True)
     moves = torch.from_numpy(np.concatenate([r.moves for r in rows])).to(device, non_blocking=True)
     return contexts, moves

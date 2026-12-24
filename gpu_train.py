@@ -345,12 +345,20 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
     entropy_count = 0
     rows, games, seats, choices = zip(*decisions)
     contexts = None
+    reward_values = [final_rewards[i][s] for i, s in zip(games, seats)]
+    packed_targets = False
     if isinstance(rows[0], compact_rows.CompactRow):
         sizes = [len(r) for r in rows]
         compact = getattr(model, "hierarchical", False) and any(r.layout for r in rows)
         share = (not compact and os.getenv("WB_SHARE_FUSION") == "1"
                  and any(r.layout for r in rows) and model.card_embedding.embedding_dim == 8)
-        contexts, moves = compact_rows.tensors(rows, device, compact=compact or share)
+        packed_targets = torch.device(device).type == "cuda"
+        if packed_targets:
+            contexts, moves, lengths, choices_tensor, rewards = compact_rows.tensors(
+                rows, device, compact or share, (sizes, choices, reward_values))
+        else:
+            contexts, moves = compact_rows.tensors(rows, device, compact=compact or share)
+            lengths = sizes
         if compact:
             from split_logits import _project
             from fusion_policy import CompactDistribution
@@ -358,7 +366,7 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
                 logits = _project(model, contexts, moves, [len(r.moves) for r in rows], None)
             dist = CompactDistribution(logits.float(), rows, choices)
         else:
-            metadata = group_metadata(moves, sizes, sum(sizes))
+            metadata = group_metadata(moves, lengths, sum(sizes))
             with training_precision(device):
                 if share:
                     from split_logits import _project
@@ -369,14 +377,9 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
             dist = TrainingScores(logits, sizes, metadata)
     else:
         dist = distribution(model, rows, device)
-    rewards = torch.tensor(
-        [
-            final_rewards[i][s]
-            for i, s in zip(games, seats)
-        ],
-        device=device,
-        dtype=torch.float32,
-    )
+    if not packed_targets:
+        rewards = torch.tensor(reward_values, device=device, dtype=torch.float32)
+        choices_tensor = torch.tensor(choices, device=device, dtype=torch.long)
     advantage = rewards
     loss = 0
     # 価値関数ありの場合
@@ -393,11 +396,6 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
         loss = 0.5 * (
             values - rewards
         ).square().sum()
-    choices_tensor = torch.tensor(
-        choices,
-        device=device,
-        dtype=torch.long,
-    )
     # エントロピー正則化あり
     if entropy_enabled:
         (
