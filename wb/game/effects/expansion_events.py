@@ -1,7 +1,6 @@
 from collections import Counter
-from itertools import combinations
 import wb.game.amulets as amulets
-from wb.game.catalog import CARDS
+from wb.game.catalog import CARDS, top_matching_index, living_followers
 from wb.game.mechanics import cost, draws, evolve, modified, grant, boost
 
 def hit(g,board,n,source=None):
@@ -12,7 +11,7 @@ def all_hit(board,n,source=None):
     for u in board:u.damage(n, source=source)
 
 def distribute(g,q,n,leader=False,source=None):
-    living=[v for v in q.board if v.hp>0]
+    living=living_followers(q)
     for k,follower in enumerate(living):
         assigned=n if not leader and k==len(living)-1 else min(n,follower.hp)
         follower.damage(assigned, source=source)
@@ -45,7 +44,7 @@ def entry(g,p,u):
         if 'ゴーレム' in traits and ally.id==11032120:hit(g,q.board,3, source=ally)
         if ally.id==10674110 and ally is not u and CARDS[u.id]['cost']>=5:evolve(u)
         if 'アーティファクト' in traits and ally.id==10974120:
-            live=[v for v in q.board if v.hp>0]
+            live=living_followers(q)
             if live:g.rng.choice(live).destroy()
     if '妖精' in traits:
         for a in p.amulets:
@@ -184,7 +183,7 @@ def event(g,kind,p,q,i,u,target,paid):
             for k in reversed(chosen):g.discard(p,k)
             if chosen and i==11043110:p.maxpp=min(10,p.maxpp+1)
             if chosen and i==11042310:
-                k=next((k for k in reversed(range(len(p.deck))) if CARDS[p.deck[k]]['cost']>=5),None)
+                k=top_matching_index(p, lambda card: card['cost']>=5)
                 if k is not None:g.draw_at(p,k)
             if i==11044110:
                 for _ in chosen:hit(g,q.board,8, source=u)

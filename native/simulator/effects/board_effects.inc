@@ -207,19 +207,7 @@ V board_effects_event(V g, V kind, V p, V q, V i, V u, V target, V paid) {
             {
                 for (V tmp19 : wb::live(range(V(2)))) {
                     unused = tmp19;
-                    k = first(
-                        ([&]() {
-                            V tmp16 = seq();
-                            {
-                                for (V k : wb::live(reversed(range(length(p.at("deck")))))) {
-                                    if ((CARDS.at(p.at("deck").at(k)).at("type") == "アミュレット")) {
-                                        tmp16.append(k);
-                                    }
-                                }
-                            }
-                            return tmp16;
-                        }()),
-                        V());
+                    k = top_type_index(p, "アミュレット");
                     if (!same(k, V())) {
                         Game_draw_at(g, p, k);
                     }

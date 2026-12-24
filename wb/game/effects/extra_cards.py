@@ -6,7 +6,7 @@ from wb.game.effects import expansion_events
 from wb.game.effects import fusion
 from wb.game.effects import follower_events
 from wb.game.effects import rotation_more
-from wb.game.catalog import CARDS
+from wb.game.catalog import CARDS, living_followers
 from wb.game.mechanics import cost, draws, evolve
 
 def reanimate(g,p,limit):
@@ -109,7 +109,7 @@ def event(g,kind,p,q,i,u,target,paid):
         if i==10651120:g.to_hand(p,90051130)
         if i==10851120:g.to_hand(p,90051120)
         if i==10952110:
-            living=[v for v in q.board if v.hp>0]
+            living=living_followers(q)
             if living:g.rng.choice(living).destroy()
             p.heal(2)
         if i==90051140 and u.last_words:

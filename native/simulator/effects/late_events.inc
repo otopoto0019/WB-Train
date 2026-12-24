@@ -284,17 +284,7 @@ V late_events_event(V g, V kind, V p, V q, V i, V u, V target, V paid) {
                     for (V tmp42 : wb::live(sorted(rng.sample(range(V(4)), 2)))) {
                         m = tmp42;
                         if ((m == 0)) {
-                            live = ([&]() {
-                                V tmp39 = seq();
-                                {
-                                    for (V v : wb::live(q.at("board"))) {
-                                        if ((v.at("hp") > 0)) {
-                                            tmp39.append(v);
-                                        }
-                                    }
-                                }
-                                return tmp39;
-                            }());
+                            live = living_followers(q);
                             if (live) {
                                 Unit_destroy(rng.choice(live));
                             }

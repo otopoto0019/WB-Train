@@ -238,18 +238,7 @@ V follower_events_event(V g, V kind, V p, V q, V i, V u, V target, V paid) {
             assign(u, "bane", true);
         }
         if ((i == 10571120)) {
-            k = first(([&]() {
-                          V tmp32 = seq();
-                          {
-                              for (V k : wb::live(reversed(range(length(p.at("deck")))))) {
-                                  if ((CARDS.at(p.at("deck").at(k)).at("type") == "スペル")) {
-                                      tmp32.append(k);
-                                  }
-                              }
-                          }
-                          return tmp32;
-                      }()),
-                      V());
+            k = top_type_index(p, "スペル");
             if (!same(k, V())) {
                 Game_draw_at(g, p, k);
             }
@@ -364,17 +353,7 @@ V follower_events_event(V g, V kind, V p, V q, V i, V u, V target, V paid) {
             {
                 for (V tmp52 : wb::live(range(((paid == 4) ? V(2) : V(1))))) {
                     unused = tmp52;
-                    live = ([&]() {
-                        V tmp49 = seq();
-                        {
-                            for (V enemy : wb::live(q.at("board"))) {
-                                if ((enemy.at("hp") > 0)) {
-                                    tmp49.append(enemy);
-                                }
-                            }
-                        }
-                        return tmp49;
-                    }());
+                    live = living_followers(q);
                     if (live) {
                         deal_damage(rng.choice(live), 3, u);
                     }

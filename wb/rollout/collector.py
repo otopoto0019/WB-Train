@@ -6,6 +6,7 @@ from itertools import zip_longest
 
 import wb.rollout.replay as compact_rows
 from wb.game.catalog import deck
+from wb.monitoring.play_log import merge_stats
 
 
 def job_count(args, count):
@@ -87,3 +88,27 @@ def decks(p1, p2):
         return _read_deck(path, st.st_mtime_ns, st.st_size, st.st_ino)
     left = get(p1)
     return left, left if p1 == p2 else get(p2)
+
+
+def sync_policy(policy, model):
+    """全ジョブ終了後、対局に必要な重みだけを次のバッチに同期する。"""
+    policy.net.load_state_dict(model.net.state_dict())
+    if hasattr(policy, "card_embedding"):
+        policy.card_embedding.load_state_dict(model.card_embedding.state_dict())
+
+
+def finish_games(finished, start, count, stream, summary, matches=None, results=None):
+    """完了順にかかわらず、局番号順で報酬と対戦ログを返す。"""
+    rewards = []
+    for i in range(count):
+        reward, log, stats = finished[start + i]
+        rewards.append(reward)
+        if results is not None:
+            opp, learner = matches[i]
+            results[opp, learner, "games"] += 1
+            if opp >= 0:
+                results[opp, learner, "wins"] += int(reward[learner] > 0)
+        if stream is not None:
+            stream.write(log)
+            merge_stats(summary, stats)
+    return rewards

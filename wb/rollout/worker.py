@@ -9,7 +9,7 @@ import wb.features.backend as feature_backend
 import numpy as np
 import torch
 
-from wb.training.parallel import PAIRS, TOTALS
+from wb.monitoring.play_log import game_log
 from wb.environment.native_env import TrainingLog as LoggedEnv, rollout_class
 
 # profile_gpu.py は rollout_workers.inputs の処理時間を計測する。
@@ -49,6 +49,19 @@ def begin_batch(start, stop, args, width, embedding, logging):
     return (*groups.get(0, ([], None)), finished)
 
 
+def make_env(args, decks, number, opp, learner, direct, logging):
+    if logging:
+        seats = ["学習モデル", "学習モデル"]
+        if opp >= 0:
+            seats[1 - learner] = args.opponents[opp].name
+        env = LoggedEnv(args.p1, args.p2, StringIO(), tuple(seats), _decks=decks)
+        env.game_number = number
+    else:
+        env = rollout_class(direct)(args.p1, args.p2, _decks=decks)
+    env._worker_owns_state = True
+    return env
+
+
 def begin_mixed(start, matches, args, specs, logging):
     global games, layouts, assignments
     games = {}
@@ -57,20 +70,10 @@ def begin_mixed(start, matches, args, specs, logging):
     direct = all(spec[:2] == (1288, True) for spec in specs)
     decks = cpu_rollout.decks(args.p1, args.p2)
     for number, (opp, learner) in assignments.items():
-        if logging:
-            seats = ["学習モデル", "学習モデル"]
-            if opp >= 0:
-                seats[1-learner] = args.opponents[opp].name
-            env = LoggedEnv(args.p1, args.p2, StringIO(), tuple(seats), _decks=decks)
-            env.game_number = number
-        else:
-            cls = rollout_class(direct)
-            env = cls(args.p1, args.p2, _decks=decks)
-
+        env = make_env(args, decks, number, opp, learner, direct, logging)
         if direct and not logging:
             env.compact_seats = tuple(seat for seat in range(2)
                                       if specs[0 if opp < 0 or learner == seat else opp+1][2:])
-        env._worker_owns_state = True
         games[number] = (env, env.reset(args.seed + number))
 
     return advance_mixed({})
@@ -93,13 +96,7 @@ def advance_mixed(choices):
             state = env.step(0)
 
         if state.done:
-            log = None
-            stats = None
-            if isinstance(env, LoggedEnv):
-                log = env.stream.getvalue()
-                totals = {key: getattr(env, key) for key in TOTALS + PAIRS}
-                stats = (totals, dict(env.pp_stats))
-
+            log, stats = game_log(env) if isinstance(env, LoggedEnv) else (None, None)
             finished.append((number, state.rewards, log, stats))
             del games[number]
             continue

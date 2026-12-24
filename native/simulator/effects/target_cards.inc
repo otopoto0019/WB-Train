@@ -222,18 +222,7 @@ V target_cards_resolve(V g, V p, V q, V i, V j, V targets, V paid = 0) {
         }
     } else if ((i == 10051310)) {
         if ((targets.at(0) == 0)) {
-            k = first(([&]() {
-                          V tmp5 = seq();
-                          {
-                              for (V k : wb::live(reversed(range(length(p.at("deck")))))) {
-                                  if ((CARDS.at(p.at("deck").at(k)).at("type") == "フォロワー")) {
-                                      tmp5.append(k);
-                                  }
-                              }
-                          }
-                          return tmp5;
-                      }()),
-                      V());
+            k = top_type_index(p, "フォロワー");
             if (!same(k, V())) {
                 Game_draw_at(g, p, k);
             }
@@ -285,17 +274,7 @@ V target_cards_resolve(V g, V p, V q, V i, V j, V targets, V paid = 0) {
         {
             for (V tmp20 : wb::live(range(((i == 10521310) ? V(2) : V(1))))) {
                 unused = tmp20;
-                living = ([&]() {
-                    V tmp17 = seq();
-                    {
-                        for (V u : wb::live(q.at("board"))) {
-                            if ((u.at("hp") > 0)) {
-                                tmp17.append(u);
-                            }
-                        }
-                    }
-                    return tmp17;
-                }());
+                living = living_followers(q);
                 if (living) {
                     deal_damage(rng.choice(living), 3);
                 }

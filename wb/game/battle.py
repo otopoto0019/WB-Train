@@ -1,27 +1,19 @@
 """Shadowverse: Worlds Beyond — rotation CUI simulator."""
 from wb.paths import DECKS
 from itertools import combinations
-import argparse
-import json
 import random
 import secrets
 from dataclasses import dataclass, field
-from pathlib import Path
 
-from wb.game.catalog import CARDS, EFFECTS, ROOT, deck, implemented
-from wb.game.catalog import CHOICES, ADDITIONAL, CARDS_HANDLED
-from wb.game.effects import remaining_effects
-from wb.game.effects import chosen_effects
-from wb.game.effects import late_events
-from wb.game.catalog import ALTERNATE, FORM_PARENT, ENHANCES
-from wb.game.effects import fusion
-from wb.game.effects import board_effects
-import wb.game.card_modes as card_modes
-from wb.game.effects import expansion_events
-from wb.game.effects import rotation_more
-from wb.game.effects import target_cards
-from wb.game.effects import extra_cards
-import wb.game.amulets as amulets
+from wb.game.catalog import (
+    CARDS, EFFECTS, ROOT, deck, implemented, CHOICES, ADDITIONAL, CARDS_HANDLED,
+    ALTERNATE, FORM_PARENT, ENHANCES, top_matching_index, living_followers,
+)
+from wb.game.effects import (
+    remaining_effects, chosen_effects, late_events, fusion, board_effects,
+    expansion_events, rotation_more, target_cards, extra_cards,
+)
+from wb.game import card_modes, amulets
 from wb.game.mechanics import evolve, draws, cost, boost as boost_hand, event, tick
 ENEMY_TARGET = {
     10041110,10041310,10071310,10131320,10524120,10534120,10542110,10551310,
@@ -667,7 +659,7 @@ class Game:
                 if i==10072210:self.to_hand(p,90071110)
                 if i==10011210:self.to_hand(p,90011110)
                 if i==10002210:
-                    idx=next((k for k in reversed(range(len(p.deck))) if CARDS[p.deck[k]]['type']=='フォロワー'),None)
+                    idx=top_matching_index(p, lambda card: card['type']=='フォロワー')
                     if idx is not None:self.draw_at(p,idx)
                 if i==10963210:
                     for v in p.board+q.board:v.destroy()
@@ -681,7 +673,7 @@ class Game:
                 event(self,"play",p,q,i,u,selected_enemy,paid)
                 self.deaths(p,q)
             elif i==10541310:
-                idx=next((j for j in reversed(range(len(p.deck))) if CARDS[p.deck[j]]["type"]=="フォロワー"),None)
+                idx=top_matching_index(p, lambda card: card["type"]=="フォロワー")
                 if idx is not None:
                     drawn=self.draw_at(p,idx)
                     if q.board:
@@ -694,13 +686,13 @@ class Game:
                 self.deaths(p,q)
             elif i==10543310:
                 for _ in range(2):
-                    live=[u for u in q.board if u.hp>0]
+                    live=living_followers(q)
                     if live:self.rng.choice(live).damage(2)
                 if p.maxpp>=7:q.hp-=2
                 self.deaths(p,q)
             elif i==10661310:
                 for _ in range(2):
-                    idx=next((k for k in reversed(range(len(p.deck))) if CARDS[p.deck[k]]["type"]=="アミュレット"),None)
+                    idx=top_matching_index(p, lambda card: card["type"]=="アミュレット")
                     if idx is not None:self.draw_at(p,idx)
             elif i==10742310:
                 p.heal(3)

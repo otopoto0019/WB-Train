@@ -6,6 +6,35 @@ from wb.environment.python_env import ShadowverseEnv
 from wb.game.catalog import CARDS
 
 
+# ログの平均を正しく計算するため、各局の合計値と件数を親で合算する。
+TOTALS = (
+    "completed", "turn_total", "entropy_total",
+    "normalized_entropy_total", "entropy_count",
+)
+PAIRS = ("hp_total", "rights_used", "rights_available")
+
+
+def game_log(env):
+    values = {key: getattr(env, key) for key in TOTALS + PAIRS}
+    return env.stream.getvalue(), (values, dict(env.pp_stats))
+
+
+def merge_stats(env, stats):
+    """1局分のログ集計を、親が持つ全対局の集計に加える。"""
+    values, pp = stats
+
+    for key in TOTALS:
+        setattr(env, key, getattr(env, key) + values[key])
+
+    for key in PAIRS:
+        for i, value in enumerate(values[key]):
+            getattr(env, key)[i] += value
+
+    for key, (total, count) in pp.items():
+        env.pp_stats[key][0] += total
+        env.pp_stats[key][1] += count
+
+
 class LogMixin:
     def __init__(self, p1, p2, stream, seats=("学習モデル", "学習モデル"), *, _decks=None):
         super().__init__(p1, p2, _decks=_decks)
@@ -94,10 +123,12 @@ class LogMixin:
     def record_entropy(self, dist, candidates):
         """合法手が複数ある場合のみ、方策分布のエントロピーを記録。"""
         if candidates > 1:
-            h = dist.entropy().detach().item()
-            self.entropy_total += h
-            self.normalized_entropy_total += h / math.log(candidates)
-            self.entropy_count += 1
+            self.add_entropy(dist.entropy().detach().item(), candidates)
+
+    def add_entropy(self, h, candidates):
+        self.entropy_total += h
+        self.normalized_entropy_total += h / math.log(candidates)
+        self.entropy_count += 1
 
     def record_episode_time(self, seconds):
         self.time_total += seconds

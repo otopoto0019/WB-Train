@@ -236,17 +236,7 @@ V extra_cards_event(V g, V kind, V p, V q, V i, V u, V target, V paid) {
             Game_to_hand(g, p, 90051120);
         }
         if ((i == 10952110)) {
-            living = ([&]() {
-                V tmp17 = seq();
-                {
-                    for (V v : wb::live(q.at("board"))) {
-                        if ((v.at("hp") > 0)) {
-                            tmp17.append(v);
-                        }
-                    }
-                }
-                return tmp17;
-            }());
+            living = living_followers(q);
             if (living) {
                 Unit_destroy(rng.choice(living));
             }

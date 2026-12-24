@@ -30,17 +30,7 @@ V expansion_events_all_hit(V board, V n, V source = V()) {
 
 V expansion_events_distribute(V g, V q, V n, V leader = V(false), V source = V()) {
     V assigned, follower, k, living, v;
-    living = ([&]() {
-        V tmp1 = seq();
-        {
-            for (V v : wb::live(q.at("board"))) {
-                if ((v.at("hp") > 0)) {
-                    tmp1.append(v);
-                }
-            }
-        }
-        return tmp1;
-    }());
+    living = living_followers(q);
     {
         for (V tmp6 : wb::live(enumerate(living))) {
             k = tmp6.at(0);
@@ -145,17 +135,7 @@ V expansion_events_entry(V g, V p, V u) {
                 mechanics_evolve(u);
             }
             if (((traits).has("アーティファクト") && (ally.at("id") == 10974120))) {
-                live = ([&]() {
-                    V tmp2 = seq();
-                    {
-                        for (V v : wb::live(q.at("board"))) {
-                            if ((v.at("hp") > 0)) {
-                                tmp2.append(v);
-                            }
-                        }
-                    }
-                    return tmp2;
-                }());
+                live = living_followers(q);
                 if (live) {
                     Unit_destroy(rng.choice(live));
                 }
@@ -562,18 +542,7 @@ V expansion_events_event(V g, V kind, V p, V q, V i, V u, V target, V paid) {
                 assign(p, "maxpp", std::min<V>({10, V((p.at("maxpp") + V(1)))}));
             }
             if ((chosen && (i == 11042310))) {
-                k = first(([&]() {
-                              V tmp41 = seq();
-                              {
-                                  for (V k : wb::live(reversed(range(length(p.at("deck")))))) {
-                                      if ((CARDS.at(p.at("deck").at(k)).at("cost") >= 5)) {
-                                          tmp41.append(k);
-                                      }
-                                  }
-                              }
-                              return tmp41;
-                          }()),
-                          V());
+                k = top_matching_index(p, [](V card) { return card.at("cost") >= 5; });
                 if (!same(k, V())) {
                     Game_draw_at(g, p, k);
                 }

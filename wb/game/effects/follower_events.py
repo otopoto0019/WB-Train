@@ -1,4 +1,4 @@
-from wb.game.catalog import CARDS
+from wb.game.catalog import CARDS, top_matching_index, living_followers
 from wb.game.mechanics import draws, modified
 import wb.game.amulets as amulets
 
@@ -90,7 +90,7 @@ def event(g,kind,p,q,i,u,target,paid):
             g.draw(p)
             u.bane=True
         if i==10571120:
-            k=next((k for k in reversed(range(len(p.deck))) if CARDS[p.deck[k]]['type']=='スペル'),None)
+            k=top_matching_index(p, lambda card: card['type']=='スペル')
             if k is not None:g.draw_at(p,k)
         summons={10633110:(10631110,10631110),10632110:(10631110,10631110),
                  10631120:(10002120,),10541120:(90041130,),10941310:(90041110,),
@@ -129,7 +129,7 @@ def event(g,kind,p,q,i,u,target,paid):
             for a in evidence:amulets.vanish(p,a)
         if i==10952310:
             for _ in range(2 if paid==4 else 1):
-                live=[enemy for enemy in q.board if enemy.hp>0]
+                live=living_followers(q)
                 if live:g.rng.choice(live).damage(3, source=u)
                 p.damage(1, source=u)
                 q.damage(1, source=u)

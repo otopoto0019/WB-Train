@@ -2,6 +2,21 @@ import os
 import torch
 import torch.nn.functional as F
 
+
+def input_spec(model):
+    if hasattr(model, "card_embedding"):
+        return model.input_width, True
+    return model.net[0].in_features, False
+
+
+def scores(model, contexts, moves, sizes):
+    if hasattr(model, "card_embedding"):
+        return split_logits(model, contexts, moves, sizes)
+    repeats = torch.as_tensor(sizes, device=contexts.device)
+    common = torch.repeat_interleave(contexts, repeats, 0, output_size=len(moves))
+    return model(torch.cat((common, moves), dim=1))
+
+
 def split_logits(model, contexts, moves, sizes, groups=None):
     """既存の第1層の重みを列方向に分割する。バイアスは1回、ReLUは加算後。"""
     if getattr(model, "hierarchical", False):

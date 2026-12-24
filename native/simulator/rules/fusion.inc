@@ -160,17 +160,7 @@ V fusion_apply(V g, V p, V q, V j, V ks) {
                 }
             }
             if ((has_amulet && (ally.at("id") == 11073110))) {
-                live = ([&]() {
-                    V tmp14 = seq();
-                    {
-                        for (V v : wb::live(q.at("board"))) {
-                            if ((v.at("hp") > 0)) {
-                                tmp14.append(v);
-                            }
-                        }
-                    }
-                    return tmp14;
-                }());
+                live = living_followers(q);
                 if (live) {
                     Unit_destroy(rng.choice(live));
                 }
@@ -302,18 +292,7 @@ V fusion_event(V g, V kind, V p, V q, V i, V u, V target) {
             }
         }
     } else if (((kind == "evo") && (i == 11072110))) {
-        k = first(([&]() {
-                      V tmp19 = seq();
-                      {
-                          for (V k : wb::live(reversed(range(length(p.at("deck")))))) {
-                              if ((CARDS.at(p.at("deck").at(k)).at("abilities")).has("【融合】")) {
-                                  tmp19.append(k);
-                              }
-                          }
-                      }
-                      return tmp19;
-                  }()),
-                  V());
+        k = top_matching_index(p, [](V card) { return card.at("abilities").has("【融合】"); });
         if (!same(k, V())) {
             Game_draw_at(g, p, k);
         }

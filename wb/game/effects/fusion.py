@@ -1,6 +1,6 @@
 from itertools import combinations
 from functools import lru_cache
-from wb.game.catalog import CARDS
+from wb.game.catalog import CARDS, top_matching_index, living_followers
 from wb.game.mechanics import HandCard,cost,draws,grant
 import wb.game.amulets as amulets
 
@@ -47,7 +47,7 @@ def apply(g,p,q,j,ks):
         if has_amulet and ally.id==11072110:
             for v in q.board:v.damage(1,source=ally)
         if has_amulet and ally.id==11073110:
-            live=[v for v in q.board if v.hp>0]
+            live=living_followers(q)
             if live:g.rng.choice(live).destroy()
             p.heal(2)
     if 11074122 in p.counts:
@@ -96,7 +96,7 @@ def event(g,kind,p,q,i,u,target):
         if i==90073130:
             for v in q.board:v.damage(3, source=u)
     elif kind=='evo' and i==11072110:
-        k=next((k for k in reversed(range(len(p.deck))) if '【融合】' in CARDS[p.deck[k]]['abilities']),None)
+        k=top_matching_index(p, lambda card: '【融合】' in card['abilities'])
         if k is not None:g.draw_at(p,k)
     elif kind=='super':
         if i==11074120:u.storm=True

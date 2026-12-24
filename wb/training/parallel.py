@@ -4,20 +4,13 @@ from multiprocessing import get_context
 from time import perf_counter
 
 import torch
+from wb.monitoring.play_log import game_log, merge_stats
 from wb.training.gradient import clip_model_gradients
 
 from wb.environment.native_env import Environment as ShadowverseEnv, TrainingLog as LoggedEnv
 from wb.training.episode import play_episode, episode_steps
 import cProfile
 from pathlib import Path
-
-
-# ログの平均を正しく計算するため、各局の合計値と件数を親で合算する。
-TOTALS = (
-    "completed", "turn_total", "entropy_total",
-    "normalized_entropy_total", "entropy_count",
-)
-PAIRS = ("hp_total", "rights_used", "rights_available")
 
 
 def init_worker(model, buffer, p1, p2, logging):
@@ -38,22 +31,27 @@ def one_game(task):
     """1局の実時間を測り、指定された局だけ関数別の明細も保存する。"""
     number, seed, measure, profile_path = task
 
-    if not measure:
-        # 通常学習ではプロファイラを起動しない。
-        return _one_game((number, seed)), None
+    return _timed(_one_game, (number, seed), measure, profile_path if measure else None)
 
-    started = perf_counter()
 
-    if profile_path is None:
-        result = _one_game((number, seed))
-    else:
-        # 子プロセスの中で起動するので、対戦・モデル・逆伝播まで測れる。
+def _timed(fn, task, measure, path):
+    started = perf_counter() if measure else None
+    if path:
         profiler = cProfile.Profile()
-        result = profiler.runcall(_one_game, (number, seed))
-        profiler.dump_stats(profile_path)
+        result = profiler.runcall(fn, task)
+        profiler.dump_stats(path)
+    else:
+        result = fn(task)
+    return result, perf_counter() - started if measure else None
 
-    return result, perf_counter() - started
 
+def _write_gradient(slot, loss):
+    # 子は勾配だけを共有し、optimizer.step() は親が行う。
+    row = gradients[slot]
+    row.zero_()
+    if loss is not None:
+        parts = torch.autograd.grad(loss, tuple(policy.parameters()))
+        row.copy_(torch.cat([g.reshape(-1) for g in parts]))
 
 
 def _one_game(task):
@@ -72,25 +70,8 @@ def _one_game(task):
     winner, loss = play_episode(env, policy, seed)
 
     # 同じバッチ内では、各局が必ず別の行に書く。
-    row = gradients[(number - 1) % len(gradients)]
-    row.zero_()
-
-    if loss is not None:
-        # 子では optimizer.step() を呼ばない。
-        # 現在のモデルに対する、この1局分の勾配だけを求める。
-        parts = torch.autograd.grad(loss, tuple(policy.parameters()))
-        row.copy_(torch.cat([g.reshape(-1) for g in parts]))
-
-    log = ""
-    stats = None
-    if plain_env is None:
-        log = env.stream.getvalue()
-
-        # 集計機能付きの LoggedEnv では、未使用PPやエントロピーも引き継ぐ。
-        if hasattr(env, "pp_stats"):
-            values = {key: getattr(env, key) for key in TOTALS + PAIRS}
-            stats = (values, dict(env.pp_stats))
-
+    _write_gradient((number - 1) % len(gradients), loss)
+    log, stats = game_log(env) if plain_env is None else ("", None)
     return winner, loss is not None, log, stats
 
 
@@ -110,7 +91,6 @@ def batched_games(task):
         else:
             env = ShadowverseEnv(*decks)
         envs.append(env)
-        # entropyを引数に追加予定
         active[index] = episode_steps(env, policy, seed)
 
     while active:
@@ -131,47 +111,14 @@ def batched_games(task):
                 flat = policy(torch.cat(list(rows.values())))
             scores = dict(zip(rows, flat.split([len(r) for r in rows.values()])))
 
-    row = gradients[slot]
-    row.zero_()
-    if losses:
-        parts = torch.autograd.grad(torch.stack(losses).sum(), tuple(policy.parameters()))
-        row.copy_(torch.cat([g.reshape(-1) for g in parts]))
-    output = []
-    for env, winner in zip(envs, results):
-        if plain_env is None:
-            stats = ({k: getattr(env, k) for k in TOTALS + PAIRS}, dict(env.pp_stats))
-            output.append((winner, env.stream.getvalue(), stats))
-        else:
-            output.append((winner, "", None))
+    _write_gradient(slot, torch.stack(losses).sum() if losses else None)
+    output = [(winner, *game_log(env)) if plain_env is None else (winner, "", None)
+              for env, winner in zip(envs, results)]
     return output, bool(losses)
 
 
 def timed_batch(task):
-    args, measure, path = task
-    started = perf_counter()
-    if path:
-        profiler = cProfile.Profile()
-        result = profiler.runcall(batched_games, args)
-        profiler.dump_stats(path)
-    else:
-        result = batched_games(args)
-    return result, perf_counter() - started if measure else None
-
-
-def merge_stats(env, stats):
-    """1局分のログ集計を、親が持つ全対局の集計に加える。"""
-    values, pp = stats
-
-    for key in TOTALS:
-        setattr(env, key, getattr(env, key) + values[key])
-
-    for key in PAIRS:
-        for i, value in enumerate(values[key]):
-            getattr(env, key)[i] += value
-
-    for key, (total, count) in pp.items():
-        env.pp_stats[key][0] += total
-        env.pp_stats[key][1] += count
+    return _timed(batched_games, *task)
 
 
 def train_parallel(args, model, optimizer, env, stream, clip_stats=None):
@@ -216,10 +163,6 @@ def train_parallel(args, model, optimizer, env, stream, clip_stats=None):
         for start in range(0, args.games, capacity):
             # 例: 全10局・8並列なら、8局と2局に分ける。
             count = min(capacity, args.games - start)
-            """tasks = [
-                (i + 1, args.seed + i)
-                for i in range(start, start + count)
-            ]"""
             # 最初の2バッチは起動・初回処理の影響があるので集計外。
             # 続く2バッチだけ関数別に測定し、その後は軽い時計計測だけ行う。
             batch_no = start // capacity

@@ -1,3 +1,34 @@
+// The top card is at the end of the deck. Index zero is a valid match.
+template <typename Predicate>
+static V top_matching_index(V player, Predicate matches) {
+    V deck = player.at("deck");
+    for (int i = deck.size() - 1; i >= 0; --i) {
+        if (matches(CARDS.at(deck.at(i))))
+            return V(i);
+    }
+    return V();
+}
+
+static V top_type_index(V player, const char *type) {
+    return top_matching_index(player, [type](V card) { return card.at("type") == type; });
+}
+
+static V living_followers(V player) {
+    V result = seq();
+    for (V unit : wb::live(player.at("board"))) {
+        if (unit.at("hp") > 0)
+            result.append(unit);
+    }
+    return result;
+}
+
+static void append_targeted_plays(V out, V id, V hand_index, V targets) {
+    for (V target : wb::live(targets))
+        out.append(seq({"play", hand_index, target}));
+    if (!targets && CARDS.at(id).at("type") != "スペル")
+        out.append(seq({"play", hand_index}));
+}
+
 V Unit_destroy(V self) {
     if (((self.at("id") != 10654110) &&
          (!((self.at("evo") == 2) && self.get(V("owner"), V()) && owner(self).at("own_turn"))))) {
@@ -522,20 +553,7 @@ V Game_moves(V self) {
                         return tmp29;
                     }()));
                 }
-                (out).extend(fallback(([&]() {
-                                          V tmp32 = seq();
-                                          {
-                                              for (V k : wb::live(targets)) {
-                                                  tmp32.append(seq({"play", j, k}));
-                                              }
-                                          }
-                                          return tmp32;
-                                      }()),
-                                      [&]() -> V {
-                                          return ((CARDS.at(i).at("type") != "スペル")
-                                                      ? V(seq({seq({"play", j})}))
-                                                      : V(seq({})));
-                                      }));
+                append_targeted_plays(out, i, j, targets);
                 continue;
             }
             if (((ENEMY_TARGET).has(i) || ((i == 10012110) && (p.at("combo") >= 2)))) {
@@ -559,20 +577,7 @@ V Game_moves(V self) {
                         return tmp35;
                     }()));
                 }
-                (out).extend(fallback(([&]() {
-                                          V tmp39 = seq();
-                                          {
-                                              for (V k : wb::live(targets)) {
-                                                  tmp39.append(seq({"play", j, k}));
-                                              }
-                                          }
-                                          return tmp39;
-                                      }()),
-                                      [&]() -> V {
-                                          return ((CARDS.at(i).at("type") != "スペル")
-                                                      ? V(seq({seq({"play", j})}))
-                                                      : V(seq({})));
-                                      }));
+                append_targeted_plays(out, i, j, targets);
             } else if (((CARDS.at(i).at("type") == "スペル") ||
                         ((length(acting.board) + length(acting.amulets)) < 5))) {
                 (out).append(seq({"play", j}));
@@ -1422,18 +1427,7 @@ V Game_apply_legal(V self, V m) {
                 Game_to_hand(self, p, 90011110);
             }
             if ((i == 10002210)) {
-                idx = first(([&]() {
-                                V tmp40 = seq();
-                                {
-                                    for (V k : wb::live(reversed(range(length(p.at("deck")))))) {
-                                        if ((CARDS.at(p.at("deck").at(k)).at("type") == "フォロワー")) {
-                                            tmp40.append(k);
-                                        }
-                                    }
-                                }
-                                return tmp40;
-                            }()),
-                            V());
+                idx = top_type_index(p, "フォロワー");
                 if (!same(idx, V())) {
                     Game_draw_at(self, p, idx);
                 }
@@ -1462,18 +1456,7 @@ V Game_apply_legal(V self, V m) {
             mechanics_event(self, "play", p, q, i, u, selected_enemy, paid);
             Game_deaths(self, p, q);
         } else if ((i == 10541310)) {
-            idx = first(([&]() {
-                            V tmp47 = seq();
-                            {
-                                for (V j : wb::live(reversed(range(length(p.at("deck")))))) {
-                                    if ((CARDS.at(p.at("deck").at(j)).at("type") == "フォロワー")) {
-                                        tmp47.append(j);
-                                    }
-                                }
-                            }
-                            return tmp47;
-                        }()),
-                        V());
+            idx = top_type_index(p, "フォロワー");
             if (!same(idx, V())) {
                 drawn = Game_draw_at(self, p, idx);
                 if (q.at("board")) {
@@ -1504,17 +1487,7 @@ V Game_apply_legal(V self, V m) {
             {
                 for (V tmp58 : wb::live(range(V(2)))) {
                     unused = tmp58;
-                    live = ([&]() {
-                        V tmp55 = seq();
-                        {
-                            for (V u : wb::live(q.at("board"))) {
-                                if ((u.at("hp") > 0)) {
-                                    tmp55.append(u);
-                                }
-                            }
-                        }
-                        return tmp55;
-                    }());
+                    live = living_followers(q);
                     if (live) {
                         deal_damage(rng.choice(live), 2);
                     }
@@ -1528,19 +1501,7 @@ V Game_apply_legal(V self, V m) {
             {
                 for (V tmp63 : wb::live(range(V(2)))) {
                     unused = tmp63;
-                    idx = first(
-                        ([&]() {
-                            V tmp60 = seq();
-                            {
-                                for (V k : wb::live(reversed(range(length(p.at("deck")))))) {
-                                    if ((CARDS.at(p.at("deck").at(k)).at("type") == "アミュレット")) {
-                                        tmp60.append(k);
-                                    }
-                                }
-                            }
-                            return tmp60;
-                        }()),
-                        V());
+                    idx = top_type_index(p, "アミュレット");
                     if (!same(idx, V())) {
                         Game_draw_at(self, p, idx);
                     }

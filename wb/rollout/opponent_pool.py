@@ -2,12 +2,10 @@
 import wb.environment.native_env as native_env
 import wb.rollout.inference.central as central
 import copy
-import math
 import os
 from wb.rollout.scheduler import schedule, group_matches
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
-from io import StringIO
 from itertools import islice
 from multiprocessing import get_context
 
@@ -15,16 +13,15 @@ import torch
 import wb.rollout.replay as compact_rows
 import wb.rollout.collector as cr
 from wb.rollout import sampler
-import wb.features.h2.cpu as cpu_features
-import wb.features.backend as feature_backend
 
 from wb.models.checkpoint import load_model
 from wb.rollout.inference.scorer import make_scorer
 import wb.training.trainer as gpu
 import wb.features.encoder as tp
-from wb.environment.native_env import Environment as ShadowverseEnv, TrainingLog as LoggedEnv, rollout_class, advance_group
-from wb.rollout.worker import TOTALS, PAIRS
-from wb.models.projection import split_logits
+from wb.environment.native_env import Environment as ShadowverseEnv, advance_group
+from wb.rollout.worker import inputs, make_env
+from wb.monitoring.play_log import game_log
+from wb.models.projection import input_spec, scores
 
 
 def prepare(args, parser):
@@ -60,21 +57,7 @@ def init_worker(policies, transfer=None):
 
 
 def encode(t, model):
-    embedding = hasattr(model, "card_embedding")
-    width = model.input_width if embedding else model.net[0].in_features
-    if embedding and width == 1288:
-        if feature_backend.direct(t):
-            return feature_backend.parts(t)
-        return cpu_features.parts(t)
-    return tp.input_parts(t, width=width, raw_ids=embedding)
-
-
-def scores(model, contexts, moves, sizes):
-    if hasattr(model, "card_embedding"):
-        return split_logits(model, contexts, moves, sizes)
-    repeated = torch.repeat_interleave(contexts, torch.tensor(sizes), 0,
-                                       output_size=moves.size(0))
-    return model(torch.cat((repeated, moves), dim=1))
+    return inputs(t, *input_spec(model))
 
 
 @torch.inference_mode()
@@ -96,20 +79,12 @@ def _play(first, assignments, args, logging, slot):
     threshold = 2 if any(getattr(m, "hierarchical", False) for m in models) else 64
     def start_game(number, match):
         opp, learner = match
-        if logging:
-            seats = ["学習モデル", "学習モデル"]
-            if opp >= 0:
-                seats[1 - learner] = args.opponents[opp].name
-            env = LoggedEnv(args.p1, args.p2, StringIO(), tuple(seats), _decks=decks)
-            env.game_number = number
-        else:
-            env = rollout_class(_direct)(args.p1, args.p2, _decks=decks)
+        env = make_env(args, decks, number, opp, learner, _direct, logging)
         if _direct and not logging:
             if hasattr(env, "enable_forced_steps"):
                 env.enable_forced_steps()
                 env.defer_features = os.getenv("WB_DIRECT_ROWS", "1") == "1"
             env.compact_threshold = threshold
-        env._worker_owns_state = True
         active[number] = [env, env.reset(args.seed + number), opp, learner]
 
     limit = int(os.getenv("WB_ACTIVE_GAMES", "0"))
@@ -130,10 +105,7 @@ def _play(first, assignments, args, logging, slot):
             while not t.done and len(t.actions) == 1:
                 t = env.step(0)
             if t.done:
-                log = stats = None
-                if logging:
-                    log = env.stream.getvalue()
-                    stats = ({k: getattr(env, k) for k in TOTALS + PAIRS}, dict(env.pp_stats))
+                log, stats = game_log(env) if logging else (None, None)
                 finished.append((number, t.rewards, log, stats))
                 continue
             game[1] = t
@@ -205,9 +177,7 @@ def _play(first, assignments, args, logging, slot):
                     dist = sampler.reference(logits, sizes)
                     for n, size, h in zip(numbers, sizes, dist.entropy().tolist()):
                         env = active[n][0]
-                        env.entropy_total += h
-                        env.normalized_entropy_total += h / math.log(size)
-                        env.entropy_count += 1
+                        env.add_entropy(h, size)
             advance_group(active, numbers, choices)
     return rounds, finished
 
@@ -215,26 +185,14 @@ def _play(first, assignments, args, logging, slot):
 @torch.no_grad()
 def collect(args, model, start, count, pools, stream, summary, *, pipeline=None):
     pool, policy, plan, results = pools
-    # 前のバッチがすべて終了した時点で、学習側の共有メモリだけを同期。
-    policy.net.load_state_dict(model.net.state_dict())
-    if hasattr(policy, "card_embedding"):
-        policy.card_embedding.load_state_dict(model.card_embedding.state_dict())
+    cr.sync_policy(policy, model)
     matches = list(islice(plan, count))
     if os.getenv("WB_GROUP_MATCHES", "1") == "1":
         matches = group_matches(matches, cr.job_count(args, count))
     history, finished = cr.collect_jobs(
         pool, play, start, count, args, stream is not None, matches, pipeline=pipeline,
     )
-    rewards = []
-    for i, (opp, learner) in enumerate(matches):
-        reward, log, stats = finished[start+i]
-        rewards.append(reward)
-        results[opp, learner, "games"] += 1
-        if opp >= 0:
-            results[opp, learner, "wins"] += int(reward[learner] > 0)
-        if stream is not None:
-            stream.write(log)
-            gpu.merge_stats(summary, stats)
+    rewards = cr.finish_games(finished, start, count, stream, summary, matches, results)
     return history, rewards
 
 

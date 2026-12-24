@@ -10,7 +10,7 @@ topics = {
     'model': {'wb.models.policy': 'Policy EmbeddingPolicy', 'wb.models.value': 'init_value_net PolicyWithBaseline EmbeddingPolicyWithBaseline'},
     'input': {'wb.features.encoder': 'input_parts inputs policy_inputs _h2_moves', 'wb.features.action': 'action_context resolve_action'},
     'loss': {'wb.training.loss': 'flat_log_probs_and_entropy', 'wb.training.batch': '_backward_chunk', 'wb.training.gradient': 'clip_model_gradients'},
-    'pool': {'wb.training.pool': 'options', 'wb.rollout.scheduler': 'schedule', 'wb.rollout.opponent_pool': 'scores collect train'},
+    'pool': {'wb.training.pool': 'options', 'wb.rollout.scheduler': 'schedule', 'wb.models.projection': 'scores', 'wb.rollout.opponent_pool': 'collect train'},
     'cpu': {'wb.rollout.inference.scorer': 'make_scorer', 'wb.models.projection': 'split_logits', 'wb.features.h2.worker': 'parts'},
 }
 

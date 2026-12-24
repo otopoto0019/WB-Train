@@ -2,7 +2,6 @@
 import wb.rollout.inference.central as central
 import argparse
 import copy
-import math
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context, freeze_support
 
@@ -10,6 +9,7 @@ import torch
 import wb.rollout.replay as compact_rows
 import wb.rollout.collector as cr
 from wb.rollout import sampler
+from wb.models.projection import input_spec, split_logits
 from wb.rollout.inference.scorer import make_scorer
 import wb.training.trainer as gpu
 import wb.rollout.worker as rw
@@ -33,10 +33,7 @@ def play(first, stop, args, logging, slot=None):
         import wb.rollout.opponent_pool as opponent_pool
         return opponent_pool.play(first, [(-1, -1)]*(stop-first), args, False, slot)
     torch.manual_seed(args.seed + first)
-    emb = hasattr(cpu_policy, "card_embedding")
-    if emb and _scorer is None:
-        from wb.models.projection import split_logits
-    width = cpu_policy.input_width if emb else cpu_policy.net[0].in_features
+    width, emb = input_spec(cpu_policy)
     state = rw.begin_batch(first, stop, args, width, emb, logging)
     rounds, finished = [], []
     mode = sampler.sampler_mode()
@@ -63,9 +60,7 @@ def play(first, stop, args, logging, slot=None):
         if logging:
             for (number, _, size), h in zip(decisions, dist.entropy().tolist()):
                 env = rw.games[number][0]
-                env.entropy_total += h
-                env.normalized_entropy_total += h / math.log(size)
-                env.entropy_count += 1
+                env.add_entropy(h, size)
 
         rounds.append((decisions, packed, choices))
         moves = {d[0]: k for d, k in zip(decisions, choices)}
@@ -75,21 +70,11 @@ def play(first, stop, args, logging, slot=None):
 @torch.no_grad()
 def collect(args, model, start, count, pools, stream, summary, *, pipeline=None):
     pool, policy = pools
-    # 前バッチは全ワーカーが完了済み。共有重みを次の対局前にだけ更新する。
-    policy.net.load_state_dict(model.net.state_dict())
-    if hasattr(policy, "card_embedding"):
-        policy.card_embedding.load_state_dict(model.card_embedding.state_dict())
-
+    cr.sync_policy(policy, model)
     history, results = cr.collect_jobs(
         pool, play, start, count, args, stream is not None, pipeline=pipeline,
     )
-    rewards = []
-    for number in range(start, start + count):
-        reward, log, stats = results[number]
-        rewards.append(reward)
-        if stream is not None:
-            stream.write(log)
-            gpu.merge_stats(summary, stats)
+    rewards = cr.finish_games(results, start, count, stream, summary)
     return history, rewards
 
 

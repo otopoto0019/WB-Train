@@ -1,5 +1,5 @@
 import wb.game.amulets as amulets
-from wb.game.catalog import CARDS
+from wb.game.catalog import CARDS, living_followers
 from wb.game.mechanics import modified,draws,cost,grant,evolve
 from wb.game.effects.expansion_events import earth,all_hit,hit,distribute
 from wb.game.effects.chosen_effects import draw_type,bane_nemesis
@@ -95,7 +95,7 @@ def event(g,kind,p,q,i,u,target,paid):
                 repeat=False
                 for m in sorted(g.rng.sample(range(4),2)):
                     if m==0:
-                        live=[v for v in q.board if v.hp>0]
+                        live=living_followers(q)
                         if live:g.rng.choice(live).destroy()
                     elif m==1:q.damage(2, source=u)
                     elif m==2:p.pp=min(p.maxpp,p.pp+2)

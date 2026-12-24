@@ -1,6 +1,6 @@
 """Follower entry, play and evolution effects for additional rotation cards."""
 from collections import Counter
-from wb.game.catalog import CARDS
+from wb.game.catalog import CARDS, living_followers
 from wb.game.mechanics import evolve, draws, grant, cost
 import wb.game.amulets as amulets
 
@@ -53,7 +53,7 @@ def event(g,kind,p,q,i,u,target,paid):
         if i==10933310:
             g.summon(p,10931110)
             for _ in range(2):
-                live=[v for v in q.board if v.hp>0]
+                live=living_followers(q)
                 if live:g.rng.choice(live).damage(7, source=u)
     if kind in ('play','evo'):
         if i==10662120:g.summon(p,90061110)

@@ -1,5 +1,4 @@
 import re
-from pathlib import Path
 from collections import Counter
 import json
 import zipfile
@@ -18,6 +17,16 @@ EXPLICIT = {10042310,10841130,10041130,10041110,10041310,10061110,10011110,10051
 EXPLICIT.update({10651110, 10661310, 10742110, 10742310, 10743310, 10812310, 10841120, 10842310, 10851110, 10872310, 10931310, 10961120, 11051120})
 EXPLICIT.update({10541310,10542310,10543310,10741110})
 SIMPLE = {"【疾走】","【突進】","【守護】","【必殺】"}
+def living_followers(player):
+    return [unit for unit in player.board if unit.hp > 0]
+
+
+def top_matching_index(player, matches):
+    """山札の上から条件に合うカードを探す。先頭の添字 0 も有効。"""
+    deck = player.deck
+    return next((i for i in reversed(range(len(deck))) if matches(CARDS[deck[i]])), None)
+
+
 def implemented(i):
     c=CARDS[i]
     return i in ORIGINAL|EXPLICIT or (c["type"]=="フォロワー" and not c["effectIds"] and all(s in SIMPLE for s in c["abilities"].splitlines() if s))

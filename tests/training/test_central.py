@@ -1,4 +1,5 @@
 import os
+from collections import Counter
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
@@ -7,6 +8,7 @@ import torch
 
 import wb.rollout.inference.central as central
 from wb.rollout.worker import PackedRows
+from wb.rollout.collector import finish_games
 from wb.models.policy import EmbeddingPolicy
 
 
@@ -38,6 +40,13 @@ class CentralInference(TestCase):
         self.assertEqual(predict.call_count, 2)
         self.assertEqual(commands, {0: {7: 0, 8: 2}, 1: {9: 1}})
         self.assertEqual([h[1:] for h in history], [(0, 1, 0), (2, 0, 1)])
+
+    def test_finish_out_of_order(self):
+        finished = {8: ((-1, 1), None, None), 7: ((1, -1), None, None)}
+        results = Counter()
+        rewards = finish_games(finished, 7, 2, None, None, [(-1, -1), (0, 1)], results)
+        self.assertEqual(rewards, [(1, -1), (-1, 1)])
+        self.assertEqual(results, {(-1, -1, "games"): 1, (0, 1, "games"): 1, (0, 1, "wins"): 1})
 
     def test_logits(self):
         model = EmbeddingPolicy(1288, depth=3)

@@ -3,7 +3,6 @@ from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
 from itertools import islice
-import math
 from multiprocessing import get_context
 import os
 
@@ -11,10 +10,11 @@ import numpy as np
 import torch
 
 import wb.rollout.replay as compact_rows
+import wb.rollout.collector as cr
 from wb.rollout import sampler
 import wb.training.trainer as gpu
 import wb.rollout.worker as rw
-from wb.models.projection import split_logits
+from wb.models.projection import input_spec, scores
 
 
 def enabled():
@@ -25,20 +25,15 @@ def enabled():
 
 
 def layout(model):
-    if hasattr(model, "card_embedding"):
-        return (model.input_width, True, True) if getattr(model, "hierarchical", False) else (model.input_width, True)
-    return model.net[0].in_features, False
+    spec = input_spec(model)
+    return (*spec, True) if spec[1] and getattr(model, "hierarchical", False) else spec
 
 
 def predict(model, packed, sizes):
     device = next(model.parameters()).device
     contexts = torch.from_numpy(packed.contexts).to(device)
     moves = torch.from_numpy(packed.moves).to(device)
-    if hasattr(model, "card_embedding"):
-        return split_logits(model, contexts, moves, sizes).cpu()
-    repeats = torch.as_tensor(sizes, device=device)
-    common = torch.repeat_interleave(contexts, repeats, 0, output_size=len(moves))
-    return model(torch.cat((common, moves), dim=1)).flatten().cpu()
+    return scores(model, contexts, moves, sizes).flatten().cpu()
 
 
 def decide(groups, policies, args, start, history, summary):
@@ -51,6 +46,7 @@ def decide(groups, policies, args, start, history, summary):
         layouts = [m[4] if len(m)>4 else () for m in meta]
         meta = [m[:4] for m in meta]
         packed = rw.PackedRows(*(np.concatenate(arrays) for arrays in zip(*(p[2] for p in parts))))
+        greedy = key and args.opponent_action == "argmax"
         if any(layouts):
             from wb.models.projection import _project
             from wb.models.fusion import select
@@ -58,13 +54,10 @@ def decide(groups, policies, args, start, history, summary):
             device = next(model.parameters()).device
             c, m = (torch.from_numpy(a).to(device) for a in packed)
             logits = _project(model, c, m, sizes, None).cpu()
-            choices = select(logits, sizes, layouts, key and args.opponent_action == "argmax")
+            choices = select(logits, sizes, layouts, greedy)
         else:
             logits = predict(policies[key], packed, sizes)
-        if not any(layouts) and key and args.opponent_action == "argmax":
-            choices = sampler.greedy(logits, sizes)
-        elif not any(layouts):
-            choices = sampler.sample(logits, sizes, mode)
+            choices = sampler.greedy(logits, sizes) if greedy else sampler.sample(logits, sizes, mode)
         for (worker, number, seat, _), choice in zip(meta, choices):
             commands[worker][number] = choice
         if key:
@@ -74,9 +67,7 @@ def decide(groups, policies, args, start, history, summary):
             history.append((row, number-start, seat, choice))
         if summary is not None:
             for size, h in zip(sizes, sampler.reference(logits, sizes).entropy().tolist()):
-                summary.entropy_total += h
-                summary.normalized_entropy_total += h / math.log(size)
-                summary.entropy_count += 1
+                summary.add_entropy(h, size)
     return commands
 
 
@@ -110,17 +101,7 @@ def collect(args, model, start, count, pools, stream, summary, *, pipeline=None)
         if pipeline is not None:
             # Dispatch the next CPU round before scheduling completed games.
             pipeline.consume(history, completed)
-    rewards = []
-    for i, (opp, learner) in enumerate(matches):
-        reward, log, stats = finished[start+i]
-        rewards.append(reward)
-        if results is not None:
-            results[opp, learner, "games"] += 1
-            if opp >= 0:
-                results[opp, learner, "wins"] += int(reward[learner] > 0)
-        if stream is not None:
-            stream.write(log)
-            gpu.merge_stats(summary, stats)
+    rewards = cr.finish_games(finished, start, count, stream, summary, matches, results)
     return history, rewards
 
 

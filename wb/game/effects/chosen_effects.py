@@ -1,5 +1,5 @@
 from itertools import combinations
-from wb.game.catalog import CARDS
+from wb.game.catalog import CARDS, top_matching_index
 from wb.game.mechanics import draws,evolve,cost,modified,HandCard,grant
 from wb.game.effects.expansion_events import hit,earth
 import wb.game.amulets as amulets
@@ -49,7 +49,7 @@ def options(p,q,i,action,j,selectable):
     return [(action,j,*selection) for selection in combinations(keys,count)]
 
 def draw_type(g,p,predicate):
-    k=next((k for k in reversed(range(len(p.deck))) if predicate(CARDS[p.deck[k]])),None)
+    k=top_matching_index(p, predicate)
     if k is not None:g.draw_at(p,k)
 
 def resolve(g,p,q,i,action,j,selection,u=None):

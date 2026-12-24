@@ -9,14 +9,16 @@ from time import perf_counter
 import torch
 
 import wb.rollout.replay as compact_rows
+import wb.rollout.collector as cr
 import wb.rollout.worker as rollout_workers
 from wb.common.settings import _setting
+from wb.models.projection import input_spec
 from wb.environment.native_env import Environment as ShadowverseEnv
 from wb.environment.native_env import TrainingLog as LoggedEnv
 from wb.features.encoder import input_parts
 from wb.monitoring.memory import _Monitor
 from wb.training.batch import _backward_chunk, _chunks, distribution
-from wb.training.parallel import PAIRS, TOTALS, merge_stats
+from wb.monitoring.play_log import game_log, merge_stats
 from wb.training.pipeline import _BatchBackward
 
 
@@ -33,8 +35,7 @@ def train_gpu(args, model, optimizer, summary, stream, clip_stats):
 
 def parallel_rollout(args, model, start, count, pools, stream, summary, *, pipeline=None):
     workers = min(count, len(pools))
-    embedding = hasattr(model, "card_embedding")
-    width = model.input_width if embedding else model.net[0].in_features
+    width, embedding = input_spec(model)
     device = next(model.parameters()).device
     pending = {}
     for w in range(workers):
@@ -59,9 +60,7 @@ def parallel_rollout(args, model, start, count, pools, stream, summary, *, pipel
             choices = dist.sample().tolist()
             if stream:
                 for h, row in zip(dist.entropy().tolist(), rows):
-                    summary.entropy_total += h
-                    summary.normalized_entropy_total += h / math.log(len(row))
-                    summary.entropy_count += 1
+                    summary.add_entropy(h, len(row))
             commands = {}
             for row, (w, number, seat), choice in zip(rows, metadata, choices):
                 history.append((row, number - start, seat, choice))
@@ -70,13 +69,7 @@ def parallel_rollout(args, model, start, count, pools, stream, summary, *, pipel
                        for w, moves in commands.items()}
         if pipeline is not None:
             pipeline.consume(history, ended)
-    rewards = []
-    for number in range(start, start + count):
-        reward, log, stats = results[number]
-        rewards.append(reward)
-        if stream:
-            stream.write(log)
-            merge_stats(summary, stats)
+    rewards = cr.finish_games(results, start, count, stream, summary)
     return history, rewards
 
 
@@ -165,6 +158,7 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
                 history, final_rewards = rollout(args, model, start, count, pools, stream, summary,
                                                  pipeline=pipeline)
         else:
+            width, emb = input_spec(model)
             envs = []
             states = []
             history = []
@@ -187,8 +181,6 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
                         states[i] = state
                         if not state.done:
                             ids.append(i)
-                            emb = hasattr(model, "card_embedding")
-                            width = model.input_width if emb else model.net[0].in_features
                             ctx, moves = input_parts(state, width=width, raw_ids=emb)
                             rows.append(compact_rows.CompactRow(ctx.numpy(), moves.numpy()))
                     if not ids:
@@ -199,9 +191,7 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
                     for j, (i, row, choice) in enumerate(zip(ids, rows, choices)):
                         history.append((row, i, states[i].player, choice))
                         if stream:
-                            envs[i].entropy_total += entropy[j]
-                            envs[i].normalized_entropy_total += entropy[j] / math.log(len(row))
-                            envs[i].entropy_count += 1
+                            envs[i].add_entropy(entropy[j], len(row))
                         states[i] = envs[i].step(choice)
                     del dist
 
@@ -278,9 +268,9 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
 
         if stream:
             for env in ([] if pools else envs):
-                stream.write(env.stream.getvalue())
-                stats = {k: getattr(env, k) for k in TOTALS + PAIRS}
-                merge_stats(summary, (stats, dict(env.pp_stats)))
+                log, stats = game_log(env)
+                stream.write(log)
+                merge_stats(summary, stats)
             for _ in range(count):
                 summary.record_episode_time((perf_counter() - begin) / count)
             stream.flush()

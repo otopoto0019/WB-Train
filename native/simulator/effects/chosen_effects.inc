@@ -137,19 +137,9 @@ V chosen_effects_options(V p, V q, V i, V action, V j, V selectable) {
 
 V chosen_effects_draw_type(V g, V p, V predicate) {
     V k;
-    k = first(([&]() {
-                  V tmp1 = seq();
-                  {
-                      for (V k : wb::live(reversed(range(length(p.at("deck")))))) {
-                          if ((predicate ? chosen_effects_bane_nemesis(CARDS.at(p.at("deck").at(k)))
-                                         : CARDS.at(p.at("deck").at(k)).at("type") == "スペル")) {
-                              tmp1.append(k);
-                          }
-                      }
-                  }
-                  return tmp1;
-              }()),
-              V());
+    k = top_matching_index(p, [&](V card) {
+        return predicate ? chosen_effects_bane_nemesis(card) : card.at("type") == "スペル";
+    });
     if (!same(k, V())) {
         Game_draw_at(g, p, k);
     }

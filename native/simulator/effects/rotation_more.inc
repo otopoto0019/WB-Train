@@ -130,17 +130,7 @@ V rotation_more_event(V g, V kind, V p, V q, V i, V u, V target, V paid) {
             {
                 for (V tmp17 : wb::live(range(V(2)))) {
                     unused = tmp17;
-                    live = ([&]() {
-                        V tmp14 = seq();
-                        {
-                            for (V v : wb::live(q.at("board"))) {
-                                if ((v.at("hp") > 0)) {
-                                    tmp14.append(v);
-                                }
-                            }
-                        }
-                        return tmp14;
-                    }());
+                    live = living_followers(q);
                     if (live) {
                         deal_damage(rng.choice(live), 7, u);
                     }

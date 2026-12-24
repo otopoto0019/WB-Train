@@ -1,6 +1,6 @@
 """Player-selected targets for hand, board and discard effects."""
 from itertools import combinations, product
-from wb.game.catalog import CARDS, TARGET_CARDS as IDS
+from wb.game.catalog import CARDS, top_matching_index, living_followers, TARGET_CARDS as IDS
 from wb.game.mechanics import draws
 
 
@@ -70,7 +70,7 @@ def resolve(g,p,q,i,j,targets,paid=0):
         if targets:q.board[targets[0]].damage(5,source=source)
     elif i==10051310:
         if targets[0]==0:
-            k=next((k for k in reversed(range(len(p.deck))) if CARDS[p.deck[k]]['type']=='フォロワー'),None)
+            k=top_matching_index(p, lambda card: card['type']=='フォロワー')
             if k is not None:g.draw_at(p,k)
         else:
             from wb.game.effects.extra_cards import reanimate
@@ -89,7 +89,7 @@ def resolve(g,p,q,i,j,targets,paid=0):
     elif i in (10521310,10942310):
         for k in sorted(targets,reverse=True):g.discard(p,k-int(k>j))
         for _ in range(2 if i==10521310 else 1):
-            living=[u for u in q.board if u.hp>0]
+            living=living_followers(q)
             if living:g.rng.choice(living).damage(3)
         if i==10942310:q.hp-=3
     elif i in (10711310,10021310,10621120,10711120,10811130):

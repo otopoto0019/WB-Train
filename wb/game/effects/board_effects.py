@@ -1,5 +1,5 @@
 import wb.game.amulets as amulets
-from wb.game.catalog import CARDS
+from wb.game.catalog import CARDS, top_matching_index
 from wb.game.mechanics import cost,boost,draws,evolve,grant,modified
 from wb.game.effects.expansion_events import all_hit,hit,earth,distribute
 
@@ -69,7 +69,7 @@ def event(g,kind,p,q,i,u,target,paid):
         if i==10761110 and len(p.amulets)>=3:g.summon(p,i)
         if i==10761120:
             for _ in range(2):
-                k=next((k for k in reversed(range(len(p.deck))) if CARDS[p.deck[k]]['type']=='アミュレット'),None)
+                k=top_matching_index(p, lambda card: card['type']=='アミュレット')
                 if k is not None:g.draw_at(p,k)
         if i==10763110 and len(p.amulets)>=3:
             evolve(u)

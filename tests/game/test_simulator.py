@@ -12,7 +12,8 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from wb.game.catalog import ROTATION, deck, implemented
+from wb.game.battle import Player, Unit
+from wb.game.catalog import CARDS, ROTATION, deck, implemented, living_followers, top_matching_index
 from wb.environment.native_env import lib, NativeEnv, NativeLoggedEnv, NativeWorkerEnv
 from wb.monitoring.play_log import LoggedEnv
 from wb.environment.python_env import ROOT, ShadowverseEnv
@@ -36,6 +37,22 @@ def generated_decks(seeds=None):
         rng = random.Random(seed)
         yield seed, tuple(rng.sample(3 * (groups[names[(seed // len(names)**seat) % len(names)]]
                                           + groups["ニュートラル"]), 40) for seat in range(2))
+
+
+class CardQueries(unittest.TestCase):
+    def test_search_order_and_empty_deck(self):
+        player = Player([10001110, 10001120])
+        self.assertEqual(top_matching_index(player, lambda card: True), 1)
+        self.assertEqual(top_matching_index(player, lambda card: card is CARDS[10001110]), 0)
+        self.assertIsNone(top_matching_index(player, lambda card: False))
+        self.assertEqual(player.deck, [10001110, 10001120])
+        self.assertIsNone(top_matching_index(Player([]), lambda card: True))
+
+    def test_living_followers_preserve_order_and_identity(self):
+        board = [Unit(10001110, 1, hp) for hp in (2, 0, -1, 1)]
+        first, last = living_followers(Player([], board=board))
+        self.assertIs(first, board[0])
+        self.assertIs(last, board[3])
 
 
 @unittest.skipUnless(lib, "build wb_sim first")
