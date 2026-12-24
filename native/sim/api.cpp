@@ -150,3 +150,13 @@ int wb_prepare(const float *moves, size_t length, const float *table, size_t voc
     }
     return 1;
 }
+
+void wb_timing(int enabled, uint64_t *calls, uint64_t *ns) {
+    auto &t = wb::timings;
+    if (calls && ns) {
+        std::copy_n(t.calls, 4, calls);
+        std::copy_n(t.ns, 4, ns);
+    }
+    t = {};
+    t.enabled = enabled != 0;
+}

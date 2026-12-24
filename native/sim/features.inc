@@ -1,5 +1,6 @@
 // Direct encoding of a decision into caller-owned H2 arrays.
 void features(float *context, float *rows, bool compact = false) {
+    Timer timer(Timer::Features);
     using namespace h2;
     std::fill_n(context, context_width, 0.f);
     std::fill_n(rows, size_t(count(compact)) * move_width, 0.f);

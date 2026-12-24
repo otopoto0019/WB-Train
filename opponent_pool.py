@@ -73,6 +73,8 @@ def init_worker(policies, transfer=None):
         from pathlib import Path
         path = Path(directory)
         path.mkdir(exist_ok=True, parents=True)
+        from native_env import profile_native
+        profile_native(path)
         _profile = cProfile.Profile()
         Finalize(None, _profile.dump_stats, args=(str(path / f"worker-{os.getpid()}.prof"),),
                  exitpriority=10)

@@ -33,6 +33,8 @@ WB_API int wb_compact(WBGame *game, float *context, size_t context_len, float *m
 WB_API int wb_features(WBGame *game, float *context, size_t context_len, float *moves, size_t moves_len);
 // Binary public snapshot for logs and legacy models, valid until next snapshot.
 WB_API const uint8_t *wb_snapshot(WBGame *game, size_t *bytes);
+// Per-thread counters: step (inclusive), apply, legal, features.
+WB_API void wb_timing(int enabled, uint64_t *calls, uint64_t *ns);
 WB_API void wb_free(WBGame *game);
 #ifdef __cplusplus
 }

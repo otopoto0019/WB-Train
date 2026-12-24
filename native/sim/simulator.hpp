@@ -1,3 +1,4 @@
+#include "timing.hpp"
 #include <unordered_set>
 #pragma once
 #include "random.hpp"
@@ -94,6 +95,7 @@ class Simulator {
     V player(int index) const { return game.at("players").at(index); }
     int seat() const { return mulligan < 2 ? mulligan : game.at("active").number(); }
     void legal() {
+        Timer timer(Timer::Legal);
         fusions.clear();
         if (mulligan == 2) {
             actions = Game_moves(game);
@@ -207,6 +209,7 @@ class Simulator {
         return all;
     }
     void step(int index) {
+        Timer timer(Timer::Step);
         if (done() || index < 0 || index >= count())
             throw std::invalid_argument("invalid action index");
         V move = action_at(index), op = move.at(0);
@@ -216,7 +219,7 @@ class Simulator {
             if (++mulligan == 2)
                 Game_start(game);
         } else {
-            Game_apply_legal(game, move);
+            { Timer apply(Timer::Apply); Game_apply_legal(game, move); }
             if (op == "play" || op == "alternative") {
                 V play = game.at("last_public_play");
                 V entry = record<PlayState>();
