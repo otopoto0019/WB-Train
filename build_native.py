@@ -32,6 +32,8 @@ def main():
     parser.add_argument("--clean", action="store_true")
     args = parser.parse_args()
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
+    import os
+    os.chdir(Path(__file__).resolve().parent)
     out = Path("build")
     out.mkdir(exist_ok=True)
     if not args.features_only:
@@ -46,16 +48,17 @@ def main():
         elif sys.platform == "win32":
             import ziglang
             zig = Path(ziglang.__file__).parent / "zig.exe"
-            subprocess.run(["powershell.exe", "-NoProfile", "-File", "native/sim/build.ps1",
+            subprocess.run(["powershell.exe", "-NoProfile", "-File", "native/scripts/build.ps1",
                             "-Zig", str(zig)], check=True)
         else:
-            subprocess.run(["cmake", "-S", "native/sim", "-B", "build", "-DCMAKE_BUILD_TYPE=Release"],
+            subprocess.run(["cmake", "-S", "native", "-B", "build/cmake",
+                            f"-DWB_OUTPUT={out.resolve()}", "-DCMAKE_BUILD_TYPE=Release"],
                            check=True)
-            subprocess.run(["cmake", "--build", "build", "--parallel", str(args.jobs)], check=True)
+            subprocess.run(["cmake", "--build", "build/cmake", "--parallel", str(args.jobs)], check=True)
     if args.clean:
         Path("_wb_features" + suffix).unlink(missing_ok=True)
     else:
-        compile_cpp("native/features.cpp", out / "_wb_features")
+        compile_cpp("native/features/features.cpp", out / "_wb_features")
         (out / ("_wb_features" + suffix)).replace("_wb_features" + suffix)
 
 

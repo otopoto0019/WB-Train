@@ -1,0 +1,44 @@
+"""Input identity compatible with checkpoints saved before the package migration."""
+import hashlib
+import json
+from functools import lru_cache
+from pathlib import Path
+
+from wb.environment.python_env import (
+    VOCAB, RESOURCES, LEGACY_RESOURCES, UNIT_FIELDS, OPS, ZONES, PLAY_FORMS,
+)
+from wb.paths import ROOT, CARD_POOL
+
+
+def native(x):
+    return json.loads(json.dumps(x, ensure_ascii=False, allow_nan=False))
+
+
+def digest(x):
+    text = json.dumps(x, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def source_hashes():
+    # Preserve the legacy source identifier only for the verified split files.
+    # Edits to any constituent change its identifier, including on Windows (LF-normalized).
+    migration = json.loads(Path(__file__).with_name("schema_f7eba14.json").read_text(encoding="utf8"))
+    result = {}
+    for name, record in migration.items():
+        actual = {}
+        for path in record["files"]:
+            content = (ROOT / path).read_text(encoding="utf-8-sig")
+            actual[path] = hashlib.sha256(content.encode()).hexdigest()
+        result[name] = record["legacy"] if actual == record["files"] else digest(actual)
+    return result
+
+
+@lru_cache(maxsize=1)
+def schema():
+    manifest = native(dict(
+        card_data_sha256=hashlib.sha256(CARD_POOL.read_bytes()).hexdigest(),
+        vocab=sorted(VOCAB.items(), key=lambda item: item[1]),
+        resources=RESOURCES, legacy_resources=LEGACY_RESOURCES, unit_fields=UNIT_FIELDS,
+        ops=OPS, zones=ZONES, forms=PLAY_FORMS, sources=source_hashes(),
+    ))
+    return dict(manifest=manifest, sha256=digest(manifest))

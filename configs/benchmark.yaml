@@ -1,0 +1,12 @@
+training:
+  games: 4096
+  device: cuda
+  workers: 6
+  batch_size: 128
+  train_chunk: 2048
+model:
+  depth: 3
+self_play:
+  self_rate: 0.75
+monitoring:
+  cuda_profile: 0

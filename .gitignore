@@ -5,3 +5,14 @@ build/
 *.so
 *.pdb
 *.lib
+
+# Local runs and generated weights
+runs/
+profiles/
+pt/*
+!pt/.gitkeep
+checkpoints/trained/*
+!checkpoints/trained/.gitkeep
+checkpoints/pretrained/*
+!checkpoints/pretrained/.gitkeep
+.ruff_cache/

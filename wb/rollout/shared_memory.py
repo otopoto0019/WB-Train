@@ -1,0 +1,128 @@
+import os
+import zlib
+from threading import local
+import numpy as np
+import torch
+
+
+def allocate(workers):
+    """対局ジョブごとに独立した転送領域を確保する。0指定で通常のIPCに戻す。"""
+    import os
+    size = int(os.getenv("WB_CPU_SHARED_MIB", "32"))
+    if size < 0:
+        raise ValueError("WB_CPU_SHARED_MIB は0以上にしてください")
+    if not size:
+        return None
+    # 小さい /dev/shm の環境ではマッピング時の容量不足を回避。
+    if os.path.isdir("/dev/shm"):
+        import shutil
+        if shutil.disk_usage("/dev/shm").free < (workers * size + 16) * 2**20:
+            if "WB_CPU_SHARED_MIB" not in os.environ and shutil.disk_usage("/dev/shm").free >= (workers * 16 + 16) * 2**20:
+                size = 16
+            else:
+                return None
+    try:
+        return torch.empty((workers, size * 2**18), dtype=torch.float32).share_memory_()
+    except (RuntimeError, OSError):
+        return None
+
+
+def send(result, buffer, slot):
+    """1ジョブが1スロットを占有。容量を超えたラウンドは通常どおり返す。"""
+    if buffer is None or slot is None:
+        return result
+    rounds, finished = result
+    dst = buffer[slot].numpy()
+    pos = 0
+    for i, (decisions, packed, choices) in enumerate(rounds):
+        c, m = packed
+        end = pos + c.size + m.size
+        if end > len(dst):
+            break
+        dst[pos:pos+c.size] = c.reshape(-1)
+        dst[pos+c.size:end] = m.reshape(-1)
+        rounds[i] = decisions, (pos, c.shape, m.shape), choices
+        pos = end
+    return rounds, finished
+
+
+def receive(result, buffer, slot):
+    # 次のcollectを呼ぶ前に全チャンクの処理が完了する同期学習専用。
+    if buffer is None:
+        return result
+    from wb.rollout.worker import PackedRows
+    rounds, finished = result
+    src = buffer[slot].numpy()
+    for i, (decisions, packed, choices) in enumerate(rounds):
+        if isinstance(packed, PackedRows):
+            break
+        pos, cs, ms, *compressed = packed
+        mid = pos + cs[0] * cs[1]
+        if compressed:
+            raw = src[mid:].view(np.uint8)[:compressed[0]]
+            moves = np.frombuffer(zlib.decompress(raw), dtype=np.float32).reshape(ms)
+        else:
+            moves = src[mid:mid + ms[0]*ms[1]].reshape(ms)
+        rows = PackedRows(src[pos:mid].reshape(cs), moves)
+        rounds[i] = decisions, rows, choices
+    return rounds, finished
+
+
+class RoundWriter:
+    """Batch outputs directly into their final shared slot, then send offsets."""
+    def __init__(self, buffer, slot):
+        self.dst = buffer[slot] if buffer is not None and slot is not None else None
+        self.pos = 0
+        self.compress = os.getenv("WB_COMPRESS_FUSION", "0") == "1"
+
+    def reserve_h2(self, n, rows):
+        """Reserve a replay slice before encoding. Fall back to pack on overflow."""
+        pos = self.pos
+        mid = pos + n*1140
+        end = mid + rows*148
+        if self.dst is None or self.compress or end > self.dst.numel():
+            return None
+        self.pos = end
+        cs, ms = (n, 1140), (rows, 148)
+        return self.dst[pos:mid].view(cs), self.dst[mid:end].view(ms), (pos, cs, ms)
+
+    def pack(self, parts, sizes):
+        from wb.rollout.worker import PackedRows
+        c, m = parts[0]
+        cs, ms = (len(parts), c.numel()), (sum(sizes), m.size(1))
+        pos = self.pos
+        mid = pos + cs[0]*cs[1]
+        end = mid + ms[0]*ms[1]
+        # Compress repeated H2 slot bytes before writing the transfer slot.
+        # Automatically try this when the dense round would exhaust the slot.
+        if (self.dst is not None and ms[1] == 148 and ms[0] >= 64
+                and (self.compress or end > self.dst.numel())
+                and any(torch.any(x[:, 5] == 1) for _, x in parts)):
+            moves = torch.cat([x for _, x in parts])
+            data = zlib.compress(moves.numpy(), level=1)
+            stop = mid + (len(data)+3)//4
+            if stop < end and stop <= self.dst.numel():
+                contexts = self.dst[pos:mid].view(cs)
+                torch.stack([x for x, _ in parts], out=contexts)
+                self.dst[mid:stop].numpy().view(np.uint8)[:len(data)] = np.frombuffer(data, np.uint8)
+                self.pos = stop
+                return contexts, moves, (pos, cs, ms, len(data))
+        if self.dst is not None and end <= self.dst.numel():
+            contexts = self.dst[pos:mid].view(cs)
+            moves = self.dst[mid:end].view(ms)
+            self.pos = end
+            if len(parts) == 1:
+                contexts[0].copy_(c)
+                moves.copy_(m)
+            else:
+                torch.stack([p[0] for p in parts], out=contexts)
+                torch.cat([p[1] for p in parts], out=moves)
+            return contexts, moves, (pos, cs, ms)
+        # receive() expects the non-shared suffix to be contiguous.
+        self.dst = None
+        if len(parts) == 1:
+            contexts, moves = c.unsqueeze(0), m
+        else:
+            contexts = torch.stack([p[0] for p in parts])
+            moves = torch.cat([p[1] for p in parts])
+        return contexts, moves, PackedRows(contexts.numpy(), moves.numpy())

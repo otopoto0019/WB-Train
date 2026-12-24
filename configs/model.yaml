@@ -1,0 +1,5 @@
+model:
+  depth: 3
+  hidden: 64
+  candidate_features: h2
+  hierarchical_fusion: false

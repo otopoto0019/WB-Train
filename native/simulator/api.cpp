@@ -1,0 +1,151 @@
+#define WB_EXPORTS
+#include "include/api.h"
+#include "core/simulator.hpp"
+#include "core/error.hpp"
+namespace {
+wb::V read_deck(const int *ids) {
+    if (!ids)
+        throw std::invalid_argument("null deck");
+    auto v = wb::seq();
+    for (int i = 0; i < 40; i++)
+        v.append(ids[i]);
+    return v;
+}
+} // namespace
+struct WBGame {
+    wb::Simulator sim;
+    std::vector<uint8_t> snapshot;
+    WBGame(uint64_t seed, const int *a, const int *b) : sim(seed, read_deck(a), read_deck(b)) {}
+};
+WBGame *wb_create(uint64_t seed, const int *a, const int *b) {
+    try {
+        return new WBGame(seed, a, b);
+    } catch (const std::exception &e) {
+        last_error = e.what();
+        return nullptr;
+    }
+}
+const char *wb_error() { return last_error.c_str(); }
+static int advance_frame(WBGame *g, int action, WBFrame *out, bool forced) {
+    try {
+        if (!g || !out || action < -1)
+            throw std::invalid_argument("invalid frame arguments");
+        if (action != -1)
+            g->sim.step(action);
+        while (forced && !g->sim.done() && g->sim.count() == 1)
+            g->sim.step(0);
+        *out = {g->sim.actor(), g->sim.count(), g->sim.winner()};
+        return 1;
+    } catch (const std::exception &e) {
+        last_error = e.what();
+        return 0;
+    }
+}
+int wb_advance(WBGame *g, int action, WBFrame *out) {
+    return advance_frame(g, action, out, false);
+}
+int wb_decision(WBGame *g, int action, WBFrame *out) {
+    return advance_frame(g, action, out, true);
+}
+int wb_features(WBGame *g, float *ctx, size_t n, float *moves, size_t m) {
+    try {
+        if (!g || !ctx || !moves || n < wb::h2::context_width ||
+            m < size_t(g->sim.count()) * wb::h2::move_width)
+            throw std::invalid_argument("invalid feature buffers");
+        g->sim.features(ctx, moves);
+        return 1;
+    } catch (const std::exception &e) {
+        last_error = e.what();
+        return 0;
+    }
+}
+namespace {
+// Public snapshot only. Scalars and lengths use little-endian 32-bit words.
+// Tags 0..6: null, false, true, int, UTF-8, sequence, dictionary.
+using Bytes = std::vector<uint8_t>;
+void word(Bytes &out, uint32_t n) {
+    for (int shift = 0; shift < 32; shift += 8)
+        out.push_back(uint8_t(n >> shift));
+}
+void encode(Bytes &out, const wb::V &v) {
+    using wb::V;
+    if (v.kind == V::Nil)
+        out.push_back(0);
+    else if (v.kind == V::Boolean)
+        out.push_back(1 + v.n);
+    else if (v.numeric()) {
+        out.push_back(3);
+        word(out, v.n);
+    } else if (v.kind == V::Text) {
+        out.push_back(4);
+        word(out, v.size());
+        out.insert(out.end(), v.data->text.begin(), v.data->text.end());
+    } else if (v.kind == V::Map || v.kind == V::List || v.kind == V::Set) {
+        out.push_back(v.kind == V::Map ? 6 : 5);
+        word(out, v.size());
+        for (auto &key : v.data->seq) {
+            encode(out, key);
+            if (v.kind == V::Map)
+                encode(out, v.at(key));
+        }
+    } else
+        throw std::invalid_argument("private record in snapshot");
+}
+} // namespace
+const uint8_t *wb_snapshot(WBGame *g, size_t *bytes) {
+    try {
+        if (!g || !bytes)
+            throw std::invalid_argument("invalid snapshot arguments");
+        g->snapshot.clear();
+        encode(g->snapshot, g->sim.transition());
+        *bytes = g->snapshot.size();
+        return g->snapshot.data();
+    } catch (const std::exception &e) {
+        last_error = e.what();
+        return nullptr;
+    }
+}
+// The standalone interactive CLI retains its human-readable display.
+std::string cli_display(WBGame *g) { return g->sim.transition().json(); }
+void wb_free(WBGame *g) { delete g; }
+
+int wb_layout(WBGame *g, uint8_t sizes[9]) {
+    if (!g || !sizes) return -1;
+    std::fill_n(sizes, 9, 0);
+    return g->sim.layout(sizes);
+}
+
+int wb_compact(WBGame *g, float *ctx, size_t n, float *moves, size_t m) {
+    try {
+        if (!g || !ctx || !moves || n < wb::h2::context_width ||
+            m < size_t(g->sim.count(true)) * wb::h2::move_width)
+            throw std::invalid_argument("invalid compact feature buffers");
+        g->sim.features(ctx, moves, true);
+        return 1;
+    } catch (const std::exception &e) {
+        last_error = e.what();
+        return 0;
+    }
+}
+
+void wb_timing(int enabled, uint64_t *calls, uint64_t *ns) {
+    auto &t = wb::timings;
+    if (calls && ns) {
+        std::copy_n(t.calls, 4, calls);
+        std::copy_n(t.ns, 4, ns);
+    }
+    t = {};
+    t.enabled = enabled != 0;
+}
+
+int wb_step_batch(WBGame *const *games, const int *actions, WBFrame *out, size_t n) {
+    if (!games || !actions || !out) {
+        last_error = "null batch";
+        return 0;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        if (!advance_frame(games[i], actions[i], &out[i], true))
+            return 0;
+    }
+    return 1;
+}

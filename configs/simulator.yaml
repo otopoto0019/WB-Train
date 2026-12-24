@@ -1,0 +1,3 @@
+simulator:
+  backend: cpp
+  direct_rows: true

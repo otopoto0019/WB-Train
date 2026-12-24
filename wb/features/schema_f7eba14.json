@@ -1,0 +1,41 @@
+{
+  "rl_api.py": {
+    "legacy": "c61e659437e6768edbd0173646531fdb8ef316d1469ec827a0c4bca57cccb222",
+    "files": {
+      "wb/environment/python_env.py": "18cac9a19ed5ba0a2be75e8f3eeed33ce8f50fe5b8f871f443d26b771251bf7f",
+      "wb/environment/transition.py": "3698b33236facb6f365bf1dce40902805b23d903c4b490a7ebf5f49471e914e0"
+    }
+  },
+  "train_policy.py": {
+    "legacy": "70551424cb9068eeaeae6bde2efe829ffb252327310feb44a55401bca874f227",
+    "files": {
+      "wb/features/encoder.py": "f3d30e202662980d00085cecb99c45d3a195c9675f562b9ebbfc8f06a957f387",
+      "wb/features/history.py": "fe85573a193b25dd2e9ed7ac17a15346bbba8b6c2811c7ed8a2f8f39ccc907d3",
+      "wb/models/policy.py": "aa1285e7f6a7b2c115e9eb9cb1eca45ce38bc0c664c92b90b4b19b89575c1f5a",
+      "wb/models/value.py": "b4bf3f04899cfa77441e0ebf9a3c8bd23734e6b62377898d96c5870a4171d1a7",
+      "wb/models/factory.py": "52cd3e9214ebb8fc8b164c925640315b6e8537578dcdbf4bdbfc7d7d5f174f70",
+      "wb/models/checkpoint.py": "c60b8a18c06d9efdcb5880eeb85ab8777bce7186549df69412516d301e0d1074",
+      "wb/training/episode.py": "22b5251743ef4bc465e35254f4839ae9589875e47271d89a00c39b82c31014bf",
+      "wb/training/cli.py": "68ec1e0be69c9f587d3693d78629c14174afb450937132433753d33d5512f206"
+    }
+  },
+  "action_context.py": {
+    "legacy": "96d576982dc68505d9fcab69f1ab251a8d7a5ac129d1f767818da8a660cf99f3",
+    "files": {
+      "wb/features/action.py": "d545c4833ae8807783149b5d59268e2655dde61f0d7bea02074238ccdae38823"
+    }
+  },
+  "cpu_features.py": {
+    "legacy": "99cb656332dd2ca2a5cc4928fed2ef766338ffe06d305c09171b9f51c58283b8",
+    "files": {
+      "wb/features/h2/cpu.py": "3928547371d5b86a26723897e18f7fc22e11a9dc70131cc1d9d345e66b4d7cfe",
+      "wb/rollout/inference/scorer.py": "71a078f931ced7f0d155a9837301ff9f7d08ec4b87f6f027395d3a4e1db755b9"
+    }
+  },
+  "worker_h2.py": {
+    "legacy": "3a5760b5484d29e8bfff45799f167c11fa757f988700de8ac1535e1bc99f770b",
+    "files": {
+      "wb/features/h2/worker.py": "f8b6375bf21e5681ea1dbd1b921af1559b5daf2aff6eb82e7f440a4102c94f44"
+    }
+  }
+}

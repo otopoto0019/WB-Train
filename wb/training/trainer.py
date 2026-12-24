@@ -1,0 +1,313 @@
+"""複数局の採点をまとめ、終局後に小分けで勾配を計算する。"""
+import math
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext
+from io import StringIO
+from multiprocessing import get_context
+from time import perf_counter
+
+import torch
+
+import wb.rollout.replay as compact_rows
+import wb.rollout.worker as rollout_workers
+from wb.common.settings import _setting
+from wb.environment.native_env import Environment as ShadowverseEnv
+from wb.environment.native_env import TrainingLog as LoggedEnv
+from wb.features.encoder import input_parts
+from wb.monitoring.memory import _Monitor
+from wb.training.batch import _backward_chunk, _chunks, distribution
+from wb.training.parallel import PAIRS, TOTALS, merge_stats
+from wb.training.pipeline import _BatchBackward
+
+
+def train_gpu(args, model, optimizer, summary, stream, clip_stats):
+    with ExitStack() as stack:
+        pools = []
+        if args.workers > 1 or _overlap_enabled(args, model):
+            for _ in range(min(args.workers, args.batch_size, args.games)):
+                pool = ProcessPoolExecutor(1, mp_context=get_context("spawn"),
+                                           initializer=torch.set_num_threads, initargs=(1,))
+                pools.append(stack.enter_context(pool))
+        _train(args, model, optimizer, summary, stream, clip_stats, pools)
+
+
+def parallel_rollout(args, model, start, count, pools, stream, summary, *, pipeline=None):
+    workers = min(count, len(pools))
+    embedding = hasattr(model, "card_embedding")
+    width = model.input_width if embedding else model.net[0].in_features
+    device = next(model.parameters()).device
+    pending = {}
+    for w in range(workers):
+        first = start + count * w // workers
+        stop = start + count * (w + 1) // workers
+        pending[w] = pools[w].submit(rollout_workers.begin_batch, first, stop,
+                                     args, width, embedding, bool(stream))
+    history, results = [], {}
+    while pending:
+        rows, metadata, ended = [], [], []
+        for w, future in pending.items():
+            decisions, matrix, finished = future.result()
+            for number, rewards, log, stats in finished:
+                results[number] = (rewards, log, stats)
+                ended.append((number - start, rewards))
+            if decisions:
+                rows.extend(compact_rows.views(matrix, [d[2] for d in decisions]))
+                metadata.extend((w, number, seat) for number, seat, size in decisions)
+        pending = {}
+        if rows:
+            dist = distribution(model, rows, device)
+            choices = dist.sample().tolist()
+            if stream:
+                for h, row in zip(dist.entropy().tolist(), rows):
+                    summary.entropy_total += h
+                    summary.normalized_entropy_total += h / math.log(len(row))
+                    summary.entropy_count += 1
+            commands = {}
+            for row, (w, number, seat), choice in zip(rows, metadata, choices):
+                history.append((row, number - start, seat, choice))
+                commands.setdefault(w, {})[number] = choice
+            pending = {w: pools[w].submit(rollout_workers.advance, moves)
+                       for w, moves in commands.items()}
+        if pipeline is not None:
+            pipeline.consume(history, ended)
+    rewards = []
+    for number in range(start, start + count):
+        reward, log, stats = results[number]
+        rewards.append(reward)
+        if stream:
+            stream.write(log)
+            merge_stats(summary, stats)
+    return history, rewards
+
+
+def _overlap_enabled(args, model):
+    mode = _setting("WB_OVERLAP", 1)
+    if mode not in (0, 1):
+        raise ValueError("WB_OVERLAP は 0 または 1 を指定してください")
+    return bool(mode and next(model.parameters()).is_cuda and min(args.games, args.batch_size) > 1)
+
+
+def _train(args, model, optimizer, summary, stream, clip_stats, pools, *, rollout=None):
+    with ExitStack() as stack:
+        executor = backward_stream = prep = None
+        if pools and _overlap_enabled(args, model):
+            backward_stream = torch.cuda.Stream(device=next(model.parameters()).device)
+            stack.callback(backward_stream.synchronize)
+            if _setting("WB_PREFETCH", 0):
+                prep = stack.enter_context(ThreadPoolExecutor(1, thread_name_prefix="batch-pack"))
+            executor = stack.enter_context(ThreadPoolExecutor(1, thread_name_prefix="batch-backward"))
+            print("同一バッチ内で CPU 対局と GPU 逆伝播を並行実行")
+        capture = None
+        updates = _setting("WB_CUDA_PROFILE", 0)
+        if updates:
+            from wb.monitoring.cuda_profile import Capture
+            capture = Capture(next(model.parameters()).device, args.output,
+                              _setting("WB_CUDA_WARMUP", 2), updates,
+                              math.ceil(args.games/args.batch_size), getattr(args, "run_dir", None))
+            stack.callback(capture.close)
+        _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
+                    rollout, executor, backward_stream, capture, prep)
+
+
+def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
+                rollout, executor, backward_stream, capture, prep=None):
+    if rollout is None:
+        rollout = parallel_rollout
+    device = next(model.parameters()).device
+    max_rows = _setting("WB_MAX_ROWS", 0)
+    vram = _Monitor(args, device)
+    if vram.interval or max_rows:
+        print(f"VRAM 計測間隔={vram.interval}更新, 学習候補行上限={max_rows or 'なし'}, "
+              f"定期診断={vram.probe}局, 中間保存={vram.save}局, 追加の解放閾値={vram.trim or 'なし'} MiB")
+    started = perf_counter()
+
+    # エントロピー正則化の初期設定
+    entropy_coef = args.entropy_coef
+    target_entropy = args.target_entropy
+    entropy_lr = args.entropy_lr
+    entropy_min = args.entropy_min
+    entropy_max = args.entropy_max
+
+    adaptive_entropy = target_entropy is not None
+
+    if not math.isfinite(entropy_coef) or entropy_coef < 0:
+        raise ValueError("entropy-coef must be finite and >= 0")
+
+    if adaptive_entropy:
+        if not 0.0 <= target_entropy <= 1.0:
+            raise ValueError("target-entropy must be between 0 and 1")
+
+        if not math.isfinite(entropy_lr) or entropy_lr <= 0:
+            raise ValueError("entropy-lr must be finite and > 0")
+
+        if not 0 < entropy_min <= entropy_coef <= entropy_max < math.inf:
+            raise ValueError(
+                "entropy-min <= entropy-coef <= entropy-max "
+                "and all coefficients must be positive and finite"
+            )
+    entropy_enabled = entropy_coef > 0.0
+
+    for start in range(0, args.games, args.batch_size):
+        if capture:
+            capture.begin(start // args.batch_size)
+        begin = perf_counter()
+        count = min(args.batch_size, args.games - start)
+        optimizer.zero_grad(set_to_none=True)
+        batch_entropy_sum = torch.zeros((), device=device)
+        used_entropy_coef = entropy_coef
+        pipeline = None
+        if pools:
+            if executor is not None and count > 1:
+                pipeline = _BatchBackward(executor, backward_stream, model, count, args.train_chunk,
+                                          max_rows, used_entropy_coef, batch_entropy_sum, prep)
+            region = capture.region("WB rollout") if capture else nullcontext()
+            with torch.no_grad(), region:
+                history, final_rewards = rollout(args, model, start, count, pools, stream, summary,
+                                                 pipeline=pipeline)
+        else:
+            envs = []
+            states = []
+            history = []
+            for i in range(count):
+                if stream:
+                    env = LoggedEnv(args.p1, args.p2, StringIO())
+                    env.game_number = start + i
+                else:
+                    env = ShadowverseEnv(args.p1, args.p2)
+                envs.append(env)
+                states.append(env.reset(args.seed + start + i))
+
+            with torch.no_grad():
+                while True:
+                    ids, rows = [], []
+                    for i, env in enumerate(envs):
+                        state = states[i]
+                        while not state.done and len(state.actions) == 1:
+                            state = env.step(0)
+                        states[i] = state
+                        if not state.done:
+                            ids.append(i)
+                            emb = hasattr(model, "card_embedding")
+                            width = model.input_width if emb else model.net[0].in_features
+                            ctx, moves = input_parts(state, width=width, raw_ids=emb)
+                            rows.append(compact_rows.CompactRow(ctx.numpy(), moves.numpy()))
+                    if not ids:
+                        break
+                    dist = distribution(model, rows, device)
+                    choices = dist.sample().tolist()
+                    entropy = dist.entropy().tolist() if stream else None
+                    for j, (i, row, choice) in enumerate(zip(ids, rows, choices)):
+                        history.append((row, i, states[i].player, choice))
+                        if stream:
+                            envs[i].entropy_total += entropy[j]
+                            envs[i].normalized_entropy_total += entropy[j] / math.log(len(row))
+                            envs[i].entropy_count += 1
+                        states[i] = envs[i].step(choice)
+                    del dist
+
+            final_rewards = [state.rewards for state in states]
+        mean_entropy = None
+        if pipeline is not None:
+            if history:
+                raise RuntimeError("未処理の学習履歴があります")
+            with capture.region("WB backward join") if capture else nullcontext():
+                batch_entropy_count, peak_rows = pipeline.finish()
+            vram.rows = max(vram.rows, peak_rows)
+            has_decisions = bool(pipeline.tasks)
+        else:
+            batch_entropy_count = 0
+            for decisions in _chunks(history, args.train_chunk, max_rows):
+                num_entropy, num_rows = _backward_chunk(
+                    model, device, decisions, final_rewards, count,
+                    entropy_enabled, used_entropy_coef, batch_entropy_sum,
+                )
+                batch_entropy_count += num_entropy
+                vram.rows = max(vram.rows, num_rows)
+            has_decisions = bool(history)
+        if has_decisions:
+            if clip_stats:
+                clip_stats.record(model)
+            # 方策ネットワークのパラメータ
+            policy_params = list(
+                model.net.parameters()
+            )
+            # Card Embeddingもクリッピング対象に含める
+            if hasattr(model, "card_embedding"):
+                policy_params.extend(
+                    model.card_embedding.parameters()
+                )
+            # 重複したパラメータを除外
+            policy_params = list({id(p): p for p in policy_params}.values())
+            # 方策の勾配クリッピング
+            torch.nn.utils.clip_grad_norm_(
+                policy_params,
+                max_norm=args.policy_clip,
+                error_if_nonfinite=True,
+            )
+            # 価値関数の勾配クリッピング
+            if hasattr(model, "value_net"):
+                torch.nn.utils.clip_grad_norm_(
+                    model.value_net.parameters(),
+                    max_norm=args.value_clip,
+                    error_if_nonfinite=True,
+                )
+            optimizer.step()
+        # バッチ全体の平均正規化エントロピー
+        if entropy_enabled and batch_entropy_count > 0:
+            mean_entropy = (
+                batch_entropy_sum.item()
+                / batch_entropy_count
+            )
+            # エントロピー係数の自動調整
+            if adaptive_entropy:
+                error = target_entropy - mean_entropy
+                # 対数空間で係数を更新する。
+                log_coef = (
+                    math.log(entropy_coef)
+                    + entropy_lr * error
+                )
+                # 係数を指定範囲内に制限する。
+                log_coef = max(
+                    math.log(entropy_min),
+                    min(
+                        math.log(entropy_max),
+                        log_coef,
+                    ),
+                )
+                entropy_coef = math.exp(log_coef)
+
+        if stream:
+            for env in ([] if pools else envs):
+                stream.write(env.stream.getvalue())
+                stats = {k: getattr(env, k) for k in TOTALS + PAIRS}
+                merge_stats(summary, (stats, dict(env.pp_stats)))
+            for _ in range(count):
+                summary.record_episode_time((perf_counter() - begin) / count)
+            stream.flush()
+        #print(f"{start + count}/{args.games} 局、{(start + count)/(perf_counter()-started):.2f} 局/秒", flush=True)
+
+        if capture:
+            capture.finish(start // args.batch_size, count)
+        speed = (
+                (start + count)
+                / (perf_counter() - started)
+        )
+        message = (
+            f"{start + count}/{args.games} 局、"
+            f"{speed:.2f} 局/秒"
+        )
+        if pipeline is not None:
+            message += f" | 先行逆伝播={pipeline.early_games}/{count}局"
+        if mean_entropy is not None:
+            message += (
+                f" | H_norm={mean_entropy:.4f}"
+                f" | beta={used_entropy_coef:.6f}"
+            )
+            if adaptive_entropy:
+                message += (
+                    f" | target={target_entropy:.3f}"
+                    f" | next_beta={entropy_coef:.6f}"
+                )
+        message += vram.report(start // args.batch_size + 1, start, start + count,
+                               start + count == args.games, model)
+        print(message, flush=True)

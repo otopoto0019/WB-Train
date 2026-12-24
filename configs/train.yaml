@@ -1,0 +1,20 @@
+# Mixed self-play preset. Explicit CLI options override these values.
+training:
+  games: 500000
+  device: cuda
+  workers: 6
+  batch_size: 128
+  train_chunk: 2048
+  seed: 0
+model:
+  depth: 3
+  hidden: 64
+  candidate_features: h2
+self_play:
+  self_rate: 0.75
+  opponent_action: argmax
+performance:
+  overlap: true
+  cpu_sample: compatible
+  prefetch: false
+  sparse_transfer: false
