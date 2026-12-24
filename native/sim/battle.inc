@@ -353,10 +353,10 @@ V Game_start(V self) {
 V Game_moves(V self) {
     V a, blockers, charge, form, guards, i, j, k, modes, out, p, q, selectable, storm, targets, u, v,
         visible;
-    if (!same(self.at("winner"), V())) {
+    const auto &state = static_cast<const GameState &>(self.state());
+    if (state.winner.kind != V::Nil) {
         return seq({});
     }
-    const auto &state = static_cast<const GameState &>(self.state());
     p = state.players.at(state.active);
     q = state.players.at(1 - state.active);
     const auto &acting = static_cast<const PlayerState &>(p.state());
@@ -368,7 +368,7 @@ V Game_moves(V self) {
             j = tmp11.at(0);
             a = tmp11.at(1);
             charge = RULES.at(a.at("id")).at(1);
-            if ((a.at("used") || same(charge, V()) || (p.at("pp") < charge))) {
+            if ((a.at("used") || same(charge, V()) || (V(acting.pp) < charge))) {
                 continue;
             }
             if ((seq({10001210, 10763210})).has(a.at("id"))) {
@@ -410,7 +410,7 @@ V Game_moves(V self) {
             }
         }
     }
-    if (p.at("extra")) {
+    if (acting.extra) {
         (out).append(seq({"extra"}));
     }
     selectable = ([&]() {
@@ -431,15 +431,15 @@ V Game_moves(V self) {
         for (V tmp44 : wb::live(enumerate(acting.hand))) {
             j = tmp44.at(0);
             i = tmp44.at(1);
-            if (((ALTERNATE).has(i) && (p.at("pp") < mechanics_cost(i)))) {
+            if (((ALTERNATE).has(i) && (V(acting.pp) < mechanics_cost(i)))) {
                 form = ALTERNATE.at(i);
-                if (((p.at("pp") >= CARDS.at(form).at("cost")) &&
+                if (((V(acting.pp) >= CARDS.at(form).at("cost")) &&
                      (!(CRYSTALS).has(form) || (length((acting.board + acting.amulets)) < 5)))) {
                     (out).append(seq({"alternative", j}));
                 }
                 continue;
             }
-            if (((CORES).has(i) || (mechanics_cost(i) > p.at("pp")))) {
+            if (((CORES).has(i) || (mechanics_cost(i) > V(acting.pp)))) {
                 continue;
             }
             if (((acting.crests).has(10554112) && (CARDS.at(i).at("type") == "フォロワー"))) {

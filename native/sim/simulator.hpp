@@ -66,9 +66,10 @@ class Simulator {
     Random rng;
     V game = record<GameState>(), actions, current = seq(), history[2] = {seq(), seq()};
     int mulligan = 0;
-    V owner(V u) { return game.at("players").at(u.at("owner") - 1); }
+    const GameState &root_state() const { return static_cast<const GameState &>(game.state()); }
+    V owner(V u) { return root_state().players.at(u.at("owner") - 1); }
     void bind_unit(V player, V u) {
-        u.put("owner", same(player, game.at("players").at(0)) ? 1 : 2);
+        u.put("owner", same(player, root_state().players.at(0)) ? 1 : 2);
         u.put("on_evolution", true);
         if (u.at("id") == 10812110 || u.at("id") == 10814120)
             u.put("on_buff", true);
@@ -92,8 +93,8 @@ class Simulator {
                                              : Unit_damage(target, amount, source);
     }
 #include "rules.inc"
-    V player(int index) const { return game.at("players").at(index); }
-    int seat() const { return mulligan < 2 ? mulligan : game.at("active").number(); }
+    V player(int index) const { return root_state().players.at(index); }
+    int seat() const { return mulligan < 2 ? mulligan : root_state().active; }
     void legal() {
         Timer timer(Timer::Legal);
         fusions.clear();
@@ -175,8 +176,8 @@ class Simulator {
     }
 #include "features.inc"
     int actor() const {return seat();}
-    int winner() const {return done()?game.at("winner").number():-1;}
-    bool done() const { return game.at("winner").kind != V::Nil; }
+    int winner() const {return done()?root_state().winner.number():-1;}
+    bool done() const { return root_state().winner.kind != V::Nil; }
     // Logical actions are [end, fusion masks..., other moves...].
     int count(bool compact = false) const {
         int total = actions.size();
@@ -221,7 +222,7 @@ class Simulator {
         } else {
             { Timer apply(Timer::Apply); Game_apply_legal(game, move); }
             if (op == "play" || op == "alternative") {
-                V play = game.at("last_public_play");
+                V play = root_state().last_public_play;
                 V entry = record<PlayState>();
                 auto &row = static_cast<PlayState &>(entry.state());
                 row.card_id = play.at(0).number();
@@ -259,12 +260,12 @@ class Simulator {
                       {"self", visible(own)},
                       {"opponent", visible(player(1 - actor))},
                       {"hand", hand}});
-        int reward = !done() ? 0 : game.at("winner") == 0 ? 1 : -1;
+        int reward = !done() ? 0 : root_state().winner == 0 ? 1 : -1;
         return dict({{"player", actor},
                      {"actions", public_actions()},
                      {"observation", obs},
                      {"done", done()},
-                     {"winner", game.at("winner")},
+                     {"winner", root_state().winner},
                      {"rewards", seq({reward, -reward})}});
     }
 };
