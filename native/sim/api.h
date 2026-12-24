@@ -37,6 +37,8 @@ WB_API int wb_features(WBGame *game, float *context, size_t context_len, float *
 WB_API const uint8_t *wb_snapshot(WBGame *game, size_t *bytes);
 // Per-thread counters: step (inclusive), apply, legal, features.
 WB_API void wb_timing(int enabled, uint64_t *calls, uint64_t *ns);
+WB_API int wb_sample(const float *scores, size_t count, const float *noise, size_t draws,
+                     const int *sizes, size_t n, size_t stride, int *choices);
 WB_API void wb_free(WBGame *game);
 #ifdef __cplusplus
 }

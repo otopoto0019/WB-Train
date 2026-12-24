@@ -167,3 +167,12 @@ CUDAでは `WB_COPY_STREAM=0` で転送専用ストリームを、
 速度比較では `WB_CUDA_PROFILE=0` にし、モデル、seed、局数、バッチサイズ、
 ワーカー数を固定して保存先だけを毎回変更してください。
 転送とカーネルの重複は `WB_CUDA_WARMUP=4 WB_CUDA_PROFILE=8` で別途確認します。
+
+### C++ワーカーの計測と切り替え
+
+ネイティブライブラリを再ビルドすると、混合対戦で `WB_WORKER_PROFILE` の
+出力先に native-PID.csv も生成します。単位はナノ秒です。step は apply と
+legal を含み、legal には初期局面も含まれます。features は別計測です。
+`WB_DIRECT_ROWS=0` で特徴量の直接書き込みを無効にできます。
+`WB_CPU_SAMPLE=native` はCPU float32用のC++抽選を有効にします。
+既定の compatible と同じ個数の乱数を使いますが、丸めで選択が変わる場合があります。

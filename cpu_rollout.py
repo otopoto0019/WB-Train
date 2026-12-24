@@ -97,8 +97,8 @@ def decks(p1, p2):
 
 def sampler_mode():
     value = os.getenv("WB_CPU_SAMPLE", "compatible")
-    if value not in ("compatible", "compact", "reference"):
-        raise ValueError("WB_CPU_SAMPLE must be compatible, compact or reference")
+    if value not in ("compatible", "compact", "reference", "native"):
+        raise ValueError("WB_CPU_SAMPLE must be compatible, compact, native or reference")
     return value
 
 
@@ -125,12 +125,41 @@ def reference(logits, sizes):
     return Categorical(logits=matrix, validate_args=False)
 
 
+@lru_cache(1)
+def _native_sampler():
+    import ctypes as ct
+    from native_env import lib
+    if not hasattr(lib, "wb_sample"):
+        raise RuntimeError("WB_CPU_SAMPLE=native requires rebuilding wb_sim")
+    fn = lib.wb_sample
+    fn.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t,
+                   ct.POINTER(ct.c_int), ct.c_size_t, ct.c_size_t, ct.POINTER(ct.c_int)]
+    return fn
+
+
+def _sample_native(logits, sizes):
+    import ctypes as ct
+    if logits.device.type != "cpu" or logits.dtype != torch.float32:
+        raise ValueError("native sampler requires CPU float32 logits")
+    scores = logits.contiguous()
+    n, stride = len(sizes), max(sizes)
+    noise = scores.new_empty(n * stride).exponential_()
+    lengths = (ct.c_int * n)(*sizes)
+    choices = (ct.c_int * n)()
+    if not _native_sampler()(scores.data_ptr(), scores.numel(), noise.data_ptr(), noise.numel(),
+                             lengths, n, stride, choices):
+        raise ValueError("invalid sizes or non-finite policy logits")
+    return list(choices)
+
+
 def sample(logits, sizes, mode):
     """Exponential race on valid logits. No distribution, softmax or padded scores.
 
     In compatible mode only the random draws retain v4's rectangular layout.
     Compact consumes one draw per legal action. Scores never enter replay.
     """
+    if mode == "native":
+        return _sample_native(logits, sizes)
     if mode == "reference":
         return reference(logits, sizes).sample().tolist()
     width = max(sizes)

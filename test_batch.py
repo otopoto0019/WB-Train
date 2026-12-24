@@ -67,3 +67,19 @@ class BatchTests(unittest.TestCase):
                 self.assertEqual((da, ca), (db, cb))
                 for left, right in zip(pa, pb):
                     np.testing.assert_array_equal(left, right)
+
+    @unittest.skipUnless(hasattr(lib, "wb_sample"), "build native sampler")
+    def test_sampler(self):
+        import torch
+        from cpu_rollout import sample
+        sizes = [3, 2, 1, 4]
+        for x in (torch.arange(10, dtype=torch.float32), torch.full((10,), 1e25)):
+            for seed in range(10):
+                torch.manual_seed(seed)
+                expected = sample(x, sizes, "compatible")
+                state = torch.get_rng_state()
+                torch.manual_seed(seed)
+                self.assertEqual(sample(x, sizes, "native"), expected)
+                self.assertTrue(torch.equal(torch.get_rng_state(), state))
+        with self.assertRaises(ValueError):
+            sample(torch.full((10,), float("nan")), sizes, "native")
