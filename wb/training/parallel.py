@@ -50,7 +50,8 @@ def _write_gradient(slot, loss):
     row = gradients[slot]
     row.zero_()
     if loss is not None:
-        parts = torch.autograd.grad(loss, tuple(policy.parameters()))
+        # No fusion opportunity in this game leaves the count head unused.
+        parts = torch.autograd.grad(loss, tuple(policy.parameters()), materialize_grads=True)
         row.copy_(torch.cat([g.reshape(-1) for g in parts]))
 
 

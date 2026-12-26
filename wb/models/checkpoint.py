@@ -64,6 +64,10 @@ def save_policy(model, width, path):
         checkpoint["embedding_dim"] = model.card_embedding.embedding_dim
         policy_state["card_embedding.weight"] = model.card_embedding.weight.detach()
 
+    if hasattr(model, "fusion_count"):
+        checkpoint["fusion_count"] = True
+        policy_state.update({f"fusion_count.{k}": v for k, v in model.fusion_count.state_dict().items()})
+
     if hasattr(model, "cards"):
         checkpoint["card_encoder"] = model.cards.mode
         checkpoint["card_table_sha256"] = model.cards.table_sha256
@@ -81,6 +85,9 @@ def save_policy(model, width, path):
 
 def restore_encoder(model, data):
     from wb.models.cards import attach
+    if data.get("fusion_count"):
+        from wb.models.count import attach_count
+        attach_count(model)
     if "card_encoder" in data:
         attach(model, data["card_encoder"])
         if data["card_table_sha256"] != model.cards.table_sha256:

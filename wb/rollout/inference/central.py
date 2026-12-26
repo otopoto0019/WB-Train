@@ -14,6 +14,7 @@ import wb.rollout.collector as cr
 from wb.rollout import sampler
 import wb.training.trainer as gpu
 import wb.rollout.worker as rw
+from wb.models.count import compact_hierarchy
 from wb.models.projection import input_spec, scores
 
 
@@ -26,7 +27,7 @@ def enabled():
 
 def layout(model):
     spec = input_spec(model)
-    return (*spec, True) if spec[1] and getattr(model, "hierarchical", False) else spec
+    return (*spec, True) if spec[1] and compact_hierarchy(model) else spec
 
 
 def predict(model, packed, sizes):

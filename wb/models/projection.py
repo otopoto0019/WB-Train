@@ -26,7 +26,7 @@ def split_logits(model, contexts, moves, sizes, groups=None, *, features=None):
                                              torch.as_tensor(sizes, device=moves.device),
                                              output_size=len(moves))
         return model.hierarchical_scores(moves, groups, len(sizes), lambda keep:
-            _project(model, contexts, moves[keep], sizes, groups[keep], features=features))
+            _project(model, contexts, moves[keep], sizes, groups[keep], features=features), contexts)
     return _project(model, contexts, moves, sizes, groups, features=features)
 
 

@@ -21,6 +21,7 @@ import wb.features.encoder as tp
 from wb.environment.native_env import Environment as ShadowverseEnv, advance_group
 from wb.rollout.worker import inputs, make_env
 from wb.monitoring.play_log import game_log
+from wb.models.count import compact_hierarchy
 from wb.models.projection import input_spec, scores
 
 
@@ -145,8 +146,8 @@ def _play(first, assignments, args, logging, slot):
                 else:
                     contexts = torch.stack([v[0] for v in parts])
                     moves = torch.cat([v[1] for v in parts])
-            compact = has_layout and getattr(model, "hierarchical", False)
-            share = (has_layout and not compact and os.getenv("WB_SHARE_FUSION") == "1"
+            compact = has_layout and compact_hierarchy(model)
+            share = (has_layout and not getattr(model, "hierarchical", False) and os.getenv("WB_SHARE_FUSION") == "1"
                      and model.card_embedding.embedding_dim == 8)
             if has_layout and not compact and not share:
                 from wb.features.h2.fusion import expand_batch

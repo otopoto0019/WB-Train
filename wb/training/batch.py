@@ -8,6 +8,7 @@ from torch.distributions import Categorical
 from torch.nn.utils.rnn import pad_sequence
 
 from wb.models.cards import encode, value_scores
+from wb.models.count import compact_hierarchy
 from wb.models.projection import split_logits
 from wb.training.cuda import transfer as compact_rows
 from wb.training.loss import FlatPolicyLoss, TrainingScores, group_metadata
@@ -68,8 +69,8 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
     packed_targets = False
     if isinstance(rows[0], compact_rows.CompactRow):
         sizes = [len(r) for r in rows]
-        compact = getattr(model, "hierarchical", False) and any(r.layout for r in rows)
-        share = (not compact and os.getenv("WB_SHARE_FUSION") == "1"
+        compact = compact_hierarchy(model) and any(r.layout for r in rows)
+        share = (not getattr(model, "hierarchical", False) and os.getenv("WB_SHARE_FUSION") == "1"
                  and any(r.layout for r in rows) and model.card_embedding.embedding_dim == 8)
         packed_targets = torch.device(device).type == "cuda"
         if packed_targets:

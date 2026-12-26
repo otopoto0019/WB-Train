@@ -24,6 +24,7 @@ def read(path):
     if data["schema"] in (PHASE_ONE, PHASE_TWO):
         from wb.training.experiments import DEFAULTS
         data["contract"].update(DEFAULTS)
+    data["contract"].setdefault("fusion_count", False)
     return data
 
 

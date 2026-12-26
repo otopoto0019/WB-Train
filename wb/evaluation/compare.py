@@ -230,7 +230,8 @@ def main(argv=None):
             ("after", after, args.after, wins),
         ):
             report[side] = dict(model=str(path), sha256=model.audit_file_sha256,
-                                hierarchical=model.hierarchical, wins_by_seat=by_seat,
+                                hierarchical=model.hierarchical, fusion_count=hasattr(model, "fusion_count"),
+                                wins_by_seat=by_seat,
                                 win_rate=sum(by_seat) / total, **diagnostics.report(side))
             if args.value_metrics:
                 report[side]["value_errors"] = errors[side].report()

@@ -66,8 +66,12 @@ def create_model(first, args, parser):
         attach(model, mode, migrate=args.load is not None)
     if hasattr(model, "cards"):
         print(f"カードエンコーダー={model.cards.mode}")
-    if args.hierarchical_fusion or checkpoint.get("hierarchical_fusion", False):
+    args.fusion_count = getattr(args, "fusion_count", False) or hasattr(model, "fusion_count")
+    if args.fusion_count or args.hierarchical_fusion or checkpoint.get("hierarchical_fusion", False):
         if not args.card_embedding or width != 1288:
             parser.error("hierarchical fusion requires H2 with card embedding")
         args.hierarchical_fusion = model.hierarchical = True
+        if args.fusion_count and not hasattr(model, "fusion_count"):
+            from wb.models.count import attach_count
+            attach_count(model)
     return model, width

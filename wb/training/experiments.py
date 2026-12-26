@@ -5,6 +5,7 @@ DEFAULTS = dict(algorithm="reinforce", gae_lambda=.95, ppo_clip=.2, ppo_epochs=3
 
 def add_options(parser):
     group = parser.add_argument_group("混合学習の比較実験")
+    group.add_argument("--fusion-count", action="store_true", help="融合元ごとに合法な素材枚数を学習")
     group.add_argument("--algorithm", choices=("reinforce", "gae", "ppo"))
     group.add_argument("--gae-lambda", type=float, help="同じ席の次の意思決定への重み（既定0.95）")
     group.add_argument("--ppo-clip", type=float, help="PPOの確率比クリップ幅（既定0.2）")

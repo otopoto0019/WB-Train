@@ -47,7 +47,7 @@ class EmbeddingPolicy(Policy):
 
     hierarchical = False
 
-    def hierarchical_scores(self, moves, groups, count, predict):
+    def hierarchical_scores(self, moves, groups, count, predict, contexts=None):
         """Score single materials, then marginalize into original legal order.
 
         A source gets the mean singleton score. Its probability is split
@@ -74,11 +74,15 @@ class EmbeddingPolicy(Policy):
         source_score = table.sum(1) / counts.clamp_min(1)
         valid = args[:, 1:, 0] != 0
         subset = (table[source[:, None], ids[:, 1:]] * valid).sum(1) / valid.sum(1).clamp_min(1)
-        peak = base.new_full((count * 9,), -torch.inf)
-        peak.scatter_reduce_(0, source, subset.detach(), reduce="amax")
-        shifted = subset - peak[source]
-        total = base.new_zeros(count * 9).scatter_add_(0, source, shifted.exp())
-        conditional = shifted - total[source].log()
+        if hasattr(self, "fusion_count"):
+            conditional = self.fusion_count(contexts, self.card_embedding, moves[single], source[one],
+                                            counts, source, valid.sum(1), subset)
+        else:
+            peak = base.new_full((count * 9,), -torch.inf)
+            peak.scatter_reduce_(0, source, subset.detach(), reduce="amax")
+            shifted = subset - peak[source]
+            total = base.new_zeros(count * 9).scatter_add_(0, source, shifted.exp())
+            conditional = shifted - total[source].log()
         # Log-mean-exp across sources avoids a larger fusion mass just
         # because there are more fusion cards in hand.
         joint = source_score[source] - active[groups[fuse]].float().log() + conditional
@@ -88,7 +92,7 @@ class EmbeddingPolicy(Policy):
         if self.hierarchical:
             groups = torch.zeros(len(rows), device=rows.device, dtype=torch.long)
             return self.hierarchical_scores(rows[:, -148:], groups, 1,
-                                            lambda keep: self.dense_scores(rows[keep]))
+                                            lambda keep: self.dense_scores(rows[keep]), rows[:1, :1140])
         return self.dense_scores(rows)
 
     def dense_scores(self, rows):
