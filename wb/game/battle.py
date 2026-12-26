@@ -559,7 +559,7 @@ class Game:
             raise ValueError("非合法手")
         return self._apply_legal(m)
 
-    def _apply_legal(self,m):
+    def _apply_legal(self,m,*,start_next=True):
         # Internal only: m came from the current immutable action tuple.
         p,q=self.players[self.active],self.players[1-self.active]
         op=m[0]
@@ -612,7 +612,8 @@ class Game:
                 ally.attack_limit=3 if ally.id==10654110 and ally.evo==2 else (2 if getattr(ally,"double_attack",False) else 1)
             for enemy in q.board:
                 if enemy.id==10962110:enemy.hidden=False
-            if min(p.hp,q.hp)>0:
+            # A search leaf stops after end effects, before the opponent draws.
+            if start_next and min(p.hp,q.hp)>0:
                 self.active=1-self.active
                 self.start()
         elif op=="extra":

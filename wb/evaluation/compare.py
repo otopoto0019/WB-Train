@@ -11,6 +11,7 @@ import torch
 from torch.distributions import Categorical
 from wb.paths import DECKS
 from wb.evaluation.diagnostics import Diagnostics
+from wb.evaluation.beam import plan_turn
 from wb.evaluation.matchups import by_deck, paired_interval
 from wb.game.catalog import deck
 from wb.evaluation.lethal import search
@@ -34,6 +35,13 @@ def main(argv=None):
     parser.add_argument("--audit-dir", type=Path, help="Phase 0: 新規フォルダに監査JSONを保存")
     parser.add_argument("--audit-limit", type=int, default=20)
     parser.add_argument("--audit-stride", type=int, default=10)
+    parser.add_argument("--beam", choices=("off", "before", "after", "both"), default="off")
+    parser.add_argument("--beam-width", type=int, default=3)
+    parser.add_argument("--beam-branch", type=int, default=3)
+    parser.add_argument("--beam-depth", type=int, default=6)
+    parser.add_argument("--beam-nodes", type=int, default=48)
+    parser.add_argument("--beam-turn", type=int, default=5)
+    parser.add_argument("--beam-margin", type=float, default=.02)
     parser.add_argument("--lethal", choices=("off","before","after","both"), default="off",
                         help="確定リーサル探索の使用側。after は第2引数のモデル")
     parser.add_argument("--lethal-nodes", type=int, default=64)
@@ -44,6 +52,13 @@ def main(argv=None):
     parser.add_argument("--lethal-hp", type=int, default=10, help="計測する相手の残り体力の上限")
     parser.add_argument("--report", type=Path, help="勝敗・融合・計測結果を新規JSONに保存")
     args = parser.parse_args(argv)
+    limits = dict(width=args.beam_width, branch=args.beam_branch, depth=args.beam_depth,
+                  nodes=args.beam_nodes, margin=args.beam_margin)
+    if (min(args.beam_width, args.beam_branch, args.beam_depth, args.beam_nodes, args.beam_turn) < 1
+            or not 0 <= args.beam_margin <= 2):
+        parser.error("探索幅、分岐、深さ、ノード数、開始ターンは正、marginは0〜2です")
+    beam_times = {side: [] for side in ("before", "after")}
+    beam_stats = {side: Counter() for side in beam_times}
     if args.measure_lethal and args.lethal != "off":
         parser.error("--measure-lethal とリーサル手順の強制は同時に使えません")
     if args.lethal_hp < 1:
@@ -70,8 +85,8 @@ def main(argv=None):
         parser.error("--pairs には1以上を指定してください。")
 
     torch.set_num_threads(1)
-    before = load_model(args.before, with_value=args.value_metrics)
-    after = load_model(args.after, with_value=args.value_metrics)
+    before = load_model(args.before, with_value=args.value_metrics or args.beam in ("before", "both"))
+    after = load_model(args.after, with_value=args.value_metrics or args.beam in ("after", "both"))
     errors = {side: ValueErrors() for side in stats}
 
     # wins[0] は学習後モデルが先攻で勝った数、wins[1] は後攻で勝った数。
@@ -143,6 +158,17 @@ def main(argv=None):
                                 stats[side]["changed"] += 1
                             if pending and stream:
                                 print(f"# 確定リーサル {side} NN={t.actions[choice]} 手順={pending}", file=stream)
+                        if (not pending and args.beam in (side, "both") and not t.observation["mulligan"]
+                                and t.observation["self"]["turn"] >= args.beam_turn and len(t.actions) > 1):
+                            plan = plan_turn(env, t, model, scores, **limits)
+                            beam_times[side].append(plan.ms)
+                            beam_stats[side].update(nodes=plan.nodes, skipped=plan.skipped, wins=int(plan.won))
+                            if plan.line:
+                                proposed = t.actions.index(plan.line[0])
+                                beam_stats[side]["changed"] += int(proposed != choice)
+                                choice = proposed
+                                if plan.won:
+                                    pending = plan.line
                         forced = bool(pending)
                         actor = t.player
                         if forced:
@@ -182,6 +208,12 @@ def main(argv=None):
               f"未発見={n-c['found']} (時間={c['time']} 手数上限={c['depth']} "
               f"探索数上限={c['nodes']}) 未知分岐除外={c['skipped']} "
               f"平均={sum(values)/n:.2f}ms p95={values[ceil(.95*n)-1]:.2f}ms")
+    for side, timings in beam_times.items():
+        if timings:
+            c = beam_stats[side]
+            c.update(searches=len(timings), p95_ms=sorted(timings)[ceil(.95 * len(timings))-1])
+            print(f"{side} ビーム探索={len(timings)} 初手変更={c['changed']} 確定勝利={c['wins']} "
+                  f"未知分岐={c['skipped']} p95={c['p95_ms']:.2f}ms")
     total = per_seat * 2
     print(f"学習後・先攻: {wins[0]}/{per_seat} 勝")
     print(f"学習後・後攻: {wins[1]}/{per_seat} 勝")
@@ -204,6 +236,8 @@ def main(argv=None):
                 report[side]["value_errors"] = errors[side].report()
                 print(f"{side} 価値予測の平均二乗誤差 " + " ".join(
                     f"{band}={v['mse']:.4f}" for band, v in errors[side].report().items()))
+        if args.beam != "off":
+            report["beam"] = dict(side=args.beam, turn=args.beam_turn, limits=limits, stats=beam_stats)
         report["after"]["seed_win_rate_ci95"] = paired_interval(outcomes)
         if args.other_deck:
             report["decks"] = list(map(str, decks))
