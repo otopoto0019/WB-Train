@@ -87,7 +87,7 @@ def restore_encoder(model, data):
             raise ValueError("カードの印刷情報または語彙が保存時と異なります")
 
 
-def load_model(path):
+def load_model(path, *, with_value=False):
     from wb.paths import checkpoint_path
     path = checkpoint_path(path)
     raw = Path(path).read_bytes()
@@ -122,6 +122,12 @@ def load_model(path):
             depth=depth,
         )
 
+    if with_value:
+        from wb.models.value import init_value_net
+        if "value_state_dict" not in data:
+            raise ValueError(f"価値モデルが保存されていません: {path}")
+        init_value_net(model, data["context_width"])
+        state.update({f"value_net.{k}": v for k, v in data["value_state_dict"].items()})
     restore_encoder(model, data)
     upgrade_rotation_weights(state)
     model.load_state_dict(state, strict=True)

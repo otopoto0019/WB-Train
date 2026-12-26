@@ -172,6 +172,10 @@ def _play(first, assignments, args, logging, slot):
             if key == 0:
                 decisions = [(n, t.player, size, layout) for n, t, size, layout
                              in zip(numbers, states, stored, layouts)]
+                if getattr(args, "algorithm", None) == "ppo":
+                    logs = sampler.behavior_logp(logits, stored if compact else sizes,
+                                                 choices, layouts if compact else None)
+                    decisions = [(*d, lp) for d, lp in zip(decisions, logs)]
                 rounds.append((decisions, packed, choices))
                 if logging:
                     dist = sampler.reference(logits, sizes)
@@ -215,8 +219,11 @@ def train(args, model, optimizer, summary, stream, clip_stats):
             m(tp.policy_inputs(probe, m).to(next(m.parameters()).device))
     workers = min(args.workers, args.batch_size, args.games)
     print(f"自己対戦 {args.self_rate:.1%} / 固定 {len(args.opponents)}モデル ({args.opponent_action})")
-    plan = schedule(args.games, len(args.opponents), args.self_rate, args.seed)
     results = Counter()
+    adaptive = args.opponent_sampling == "pfsp"
+    plan = schedule(args.games, len(args.opponents), args.self_rate, args.seed,
+                    results=results if adaptive else None, uniform=args.pfsp_uniform)
+    print(f"固定相手の抽選={args.opponent_sampling}")
     if centralized:
         central.train(args, model, optimizer, summary, stream, clip_stats, policies, plan, results)
     else:
@@ -233,6 +240,9 @@ def train(args, model, optimizer, summary, stream, clip_stats):
         report.append(f"対 {path.name} 学習側の勝数／対局数 " + " ".join(
             f"{name} {results[i,s,'wins']}/{results[i,s,'games']}"
             for s, name in enumerate(("先攻", "後攻"))))
+    if adaptive:
+        report.append("次の固定戦の抽選確率 " + " ".join(
+            f"{path.name}={p:.2%}" for path, p in zip(args.opponents, plan.probabilities())))
     print(*report, sep="\n")
     if stream:
         summary.write_summary()

@@ -109,3 +109,20 @@ def sample(logits, sizes, mode):
         pos += n
         draw += width if rectangular else n
     return result
+
+
+def behavior_logp(logits, sizes, choices, layouts=None):
+    """Record the sampled legal action's joint probability under the acting policy."""
+    if layouts and any(layouts):
+        from wb.models.fusion import CompactDistribution
+        from wb.rollout.replay import CompactRow
+        # The compact distribution needs only the lengths and layout, not H2 inputs.
+        rows = []
+        for size, layout in zip(sizes, layouts):
+            row = CompactRow(None, range(size))
+            row.layout = layout
+            rows.append(row)
+        return CompactDistribution(logits, rows, choices).logp.tolist()
+    from wb.training.loss import flat_log_probs
+    indices = torch.as_tensor(choices, device=logits.device)
+    return flat_log_probs(logits, sizes, indices).tolist()

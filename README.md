@@ -57,6 +57,17 @@ python train.py --config configs/train.yaml --config configs/phase2.yaml --devic
 `configs/phase2.yaml` は手札・盤面の共有エンコーダーを有効にします。教師を省略するとカード表現だけを試せます。
 [各条件の比較と再開方法](docs/training.md#カード表現とリーサル蒸留) と [入力の構成](docs/features.md#カードエンコーダー) を参照してください。
 
+### 第3段階の対戦相手選択・学習方式・異種デッキ評価
+
+`configs/phase3.yaml` は苦手な固定相手を多めに選ぶ PFSP、GAE、ターン別の価値予測誤差を有効にします。第2段階の設定は任意です。
+
+```powershell
+python train.py --config configs/train.yaml --config configs/phase3.yaml --device cpu --workers 2 --games 32 --batch-size 8
+python compare.py checkpoints/opponents/policy1000000_I_G_3l.pt checkpoints/opponents/policy1000000_I_G_3l_repo2.pt --deck data/decks/p1.json --other-deck data/decks/p2.json --pairs 5 --seed 12000000 --value-metrics --measure-lethal --report runs/matchups.json
+```
+
+同じ学習コマンドに `--algorithm ppo` を加えると、収集した対局を複数回使う実験になります。[PFSP・GAE・PPOの比較方法](docs/training.md#対戦相手と学習方式の比較) を参照してください。
+
 ### 融合方式の比較・リーサル計測・再開
 
 ```powershell

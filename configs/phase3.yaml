@@ -1,0 +1,8 @@
+# Overlay for configs/train.yaml. Add --algorithm ppo for the multi-update experiment.
+self_play:
+  opponent_sampling: pfsp
+  pfsp_uniform: 0.2
+training:
+  value_metrics: true
+  algorithm: gae
+  gae_lambda: 0.95

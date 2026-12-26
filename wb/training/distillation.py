@@ -4,7 +4,7 @@ import random
 import torch
 
 from wb.environment.python_env import VOCAB
-from wb.features.schema import schema
+from wb.features.schema import compatible, schema
 from wb.models.cards import slots
 from wb.models.projection import split_logits
 
@@ -30,7 +30,7 @@ def winning_set_loss(logits, positive, sizes):
 class Teacher:
     def __init__(self, path):
         data = torch.load(path, map_location="cpu", weights_only=True)
-        if data.get("format") != FORMAT or data.get("schema") != schema()["sha256"]:
+        if data.get("format") != FORMAT or not compatible(data.get("schema")):
             raise ValueError("リーサル教師データの形式または入力スキーマが異なります")
         sizes = data["sizes"]
         if not sizes or any(type(n) is not int or n < 2 for n in sizes):

@@ -44,3 +44,15 @@ def schema():
         ops=OPS, zones=ZONES, forms=PLAY_FORMS, sources=source_hashes(),
     ))
     return dict(manifest=manifest, sha256=digest(manifest))
+
+
+# Verified H2 revisions. Phase 3 adds CLI and checkpoint options without changing H2.
+PHASE_ONE = "099649e34ed47f0045b49a6d275ae4e1ee18e70e4954826e93b87f018543c02a"
+PHASE_TWO = "4e76babc18087f4c0e9c3b5e41f02fd0247ef8bdeb23283a8493fa9aad86fd81"
+PHASE_THREE = "e3714bdd59f6c50ce2c77a01de42510a89fff62000d4993b5194eb021724a277"
+
+
+def compatible(saved, *, legacy=False):
+    current = schema()["sha256"]
+    return (saved == current or
+            (current == PHASE_THREE and (saved == PHASE_TWO or (legacy and saved == PHASE_ONE))))

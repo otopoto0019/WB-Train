@@ -62,7 +62,11 @@ def decide(groups, policies, args, start, history, summary):
             commands[worker][number] = choice
         if key:
             continue
-        for row, (_, number, seat, _), choice, layout in zip(compact_rows.views(packed, sizes), meta, choices, layouts):
+        logs = (sampler.behavior_logp(logits, sizes, choices, layouts)
+                if getattr(args, "algorithm", None) == "ppo" else [None] * len(meta))
+        for row, (_, number, seat, _), choice, layout, lp in zip(
+                compact_rows.views(packed, sizes), meta, choices, layouts, logs):
+            row.logp = lp
             row.layout = layout
             history.append((row, number-start, seat, choice))
         if summary is not None:

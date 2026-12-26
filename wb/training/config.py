@@ -12,11 +12,12 @@ ENV = {
                    "memory_interval": "WB_VRAM_EVERY", "worker_profile": "WB_WORKER_PROFILE"},
 }
 OPTIONS = {
-    "training": {"games", "device", "workers", "batch_size", "train_chunk", "seed", "lr",
+    "training": {"algorithm", "gae_lambda", "ppo_clip", "ppo_epochs", "value_metrics",
+                 "games", "device", "workers", "batch_size", "train_chunk", "seed", "lr",
                  "rollout_jobs", "entropy_coef", "entropy_lr", "entropy_min", "entropy_max",
                  "lethal_data", "lethal_coef", "lethal_batch", "state_every", "target_entropy", "policy_clip", "value_clip", "load", "output"},
     "model": {"card_encoder", "depth", "hidden", "candidate_features", "hierarchical_fusion"},
-    "self_play": {"self_rate", "opponent_action", "p1", "p2", "opponents"},
+    "self_play": {"opponent_sampling", "pfsp_uniform", "self_rate", "opponent_action", "p1", "p2", "opponents"},
 }
 
 
@@ -45,7 +46,7 @@ def resolve(paths, argv, *, base=None):
         flag = "--" + key.replace("_", "-")
         if flag in flags:
             continue
-        if key == "hierarchical_fusion":
+        if key in ("hierarchical_fusion", "value_metrics"):
             if not isinstance(value, bool):
                 raise ValueError(f"{key} requires a boolean")
             if value:

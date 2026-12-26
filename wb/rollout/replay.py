@@ -3,10 +3,11 @@ from wb.rollout.shared_memory import RoundWriter, allocate, send, receive
 
 
 class CompactRow:
-    __slots__ = ("context", "moves", "layout")
+    __slots__ = ("context", "moves", "layout", "logp")
 
     def __init__(self, context, moves):
         self.layout = ()
+        self.logp = None
         self.context = context
         self.moves = moves
 

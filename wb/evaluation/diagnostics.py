@@ -15,7 +15,10 @@ class Diagnostics:
         self.opportunity = None
         self.replay = ShadowverseEnv(args.deck, args.deck) if args.measure_lethal else None
 
-    def begin(self, seed):
+    def begin(self, seed, decks=None, first_deck=None):
+        self.first_deck = first_deck
+        if self.replay is not None and decks is not None:
+            self.replay._decks = decks
         self.seed = seed
         self.history = []
         self.game_misses = []
@@ -61,6 +64,8 @@ class Diagnostics:
             self.opportunity = dict(side=side, seed=self.seed, seat=state.player,
                                     turn=state.observation["self"]["turn"], step=len(self.history),
                                     chosen=actions[choice], path=result.line)
+            if self.first_deck is not None:
+                self.opportunity["first_deck"] = self.first_deck
 
     def advance(self, action, state):
         if self.replay is None:

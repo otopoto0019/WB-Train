@@ -65,6 +65,49 @@ YAML では `model.card_encoder` と `training.lethal_data`、`lethal_batch`、`
 
 評価には教師に含めていない配札を使い、`--measure-lethal` で両席の見逃し率と勝率を確認します。探索で手を変更した場合も比較するには別途 `--lethal after --lethal-ms 0` を指定します。
 
+## 対戦相手と学習方式の比較
+
+`train.py` の既定は一様抽選（`uniform`）と従来の終局報酬による方策勾配（`reinforce`）です。第3段階の設定を重ねると `pfsp`、`gae`、`--value-metrics` が有効になります。まず同じ初期モデル、デッキ、seed で次の4条件を順番に試すと、各変更の影響を比較できます。
+
+| 条件 | 追加する引数 |
+|---|---|
+| 従来方式と予測誤差の計測 | `--value-metrics` |
+| 固定相手の優先度だけ変更 | `--value-metrics --opponent-sampling pfsp` |
+| さらに GAE を使用 | `--config configs/phase3.yaml` |
+| 同じ対局で複数回更新 | `--config configs/phase3.yaml --algorithm ppo` |
+
+基本コマンドと第2段階も組み合わせた例です。固定相手に過去世代や別の学習 seed のモデルを使う場合は `--opponents` に対象の重みをすべて列挙します。評価専用のモデルは抽選対象から外してください。
+
+```powershell
+python train.py --config configs/train.yaml --load checkpoints/opponents/policy1000000_I_G_3l.pt --device cpu --workers 2 --games 32 --batch-size 8 --value-metrics
+python train.py --config configs/train.yaml --config configs/phase2.yaml --config configs/phase3.yaml --load checkpoints/opponents/policy1000000_I_G_3l.pt --device cpu --workers 2 --games 32 --batch-size 8 --algorithm ppo --ppo-epochs 3 --ppo-clip 0.2 --state-every 16
+```
+
+### 固定相手の抽選
+
+`--self-rate` の枠を維持し、残りの固定戦だけに `--opponent-sampling` を適用します。一様方式は相手をシャッフルして一巡します。PFSP は完了済みバッチの相手別の先後合計から `((敗数 + 1) / (対局数 + 2))²` を計算し、合計1に正規化します。そこへ `--pfsp-uniform`（既定0.2）の割合で一様抽選を混ぜます。固定相手 N 本なら各相手の抽選確率は最低 0.2/N です。短い実行では一度も選ばれない相手が出ることがあります。各相手に対して学習側の先後を交互に割り当てます。
+
+設定名は `self_play.opponent_sampling` と `self_play.pfsp_uniform` です。終了時に相手別の勝数・対局数と、PFSP で次の固定戦を抽選する際の確率が表示されます。
+
+### 価値予測と方策の更新
+
+- `--algorithm gae` では、対局・席ごとに最後の意思決定の目標を終局報酬とし、前へ順に `目標 = (1−λ) × 次の価値予測 + λ × 次の目標` を計算します。割引率は1です。次の決定は同じ席のものを使い、ターン内の連続行動や固定相手戦でも符号は反転しません。`--gae-lambda` は既定0.95で、1なら目標はすべて終局報酬です。
+- `--algorithm ppo` は GAE と更新前の価値予測を固定し、同じバッチで `--ppo-epochs` 回（既定3）Adam を更新します。抽選時に保存した選択手の対数確率を使います。階層型融合では融合元と素材集合を含む同時確率です。`--ppo-clip`（既定0.2）は新旧の確率比に適用する幅です。勾配ノルムには従来の `--policy-clip` と `--value-clip` を使います。リーサル教師は更新ごとに抽出し、エントロピー係数は対局バッチごとに1回調整します。
+- `--value-metrics` はマリガン、1〜3、4〜6、7ターン以降に分けて、更新前の価値予測と手番側の終局報酬の平均二乗誤差（MSE）・平均絶対誤差（MAE）・件数を集計します。強制手や固定相手の手は学習集計に入りません。
+- GAE、PPO、価値計測のいずれかが有効な場合、全対局の収集を終えてから学習します。先行逆伝播を停止し、GAE・PPO は FP32 で合法手を展開して計算します。メモリーが不足する場合は `--train-chunk` を小さくします。
+- 実行先の `metrics.jsonl` にバッチごとの累計局数・累計更新数・判断数・経過秒数と、指定時に `value_errors` を保存します。PPO の `epochs` は各更新直前の近似 KL と確率比が範囲外だった割合です。最初の更新では両方がほぼゼロになります。再開は対局バッチ境界で行い、再開先の計測は続きの分だけです。
+- YAML の学習設定は `training.algorithm`、`gae_lambda`、`ppo_clip`、`ppo_epochs`、`value_metrics` です。局数をそろえた比較に加え、実時間をそろえた比較と複数の学習 seed での確認を推奨します。
+
+### 異なるデッキでの評価
+
+```powershell
+python compare.py checkpoints/opponents/policy1000000_I_G_3l.pt runs/<実行名>/checkpoints/final.pt --deck data/decks/p1.json --other-deck data/decks/p2.json --pairs 100 --seed 12000000 --value-metrics --measure-lethal --report runs/matchups.json
+```
+
+`--other-deck` 指定時は1 seed でモデルの担当とデッキの先後を入れ替える4局、上記では合計400局です。省略時は従来どおり1 seed 2局です。対戦結果の `after_deck` と `first_deck` は `decks` の位置（0始まり）です。後者は先攻デッキを表します。異種対面のリーサル手順は、その対局と同じデッキ順で再生します。
+
+JSON の `after.by_deck_and_seat` にデッキ・先後別の成績、`after.seed_win_rate_ci95` に seed 全体を単位に2,000回再抽出した勝率の95%区間を記録します。seed が1つなら区間は null です。少数の seed では区間も不安定です。`--value-metrics` は両モデルに保存済みの価値重みが必要です。学習と別の配札で `before.value_errors` と `after.value_errors` を比較できます。
+
 ## 融合の学習方式を比較する
 
 同じ初期重み、デッキ、相手の割当、学習局数で通常方式と階層型をそれぞれ新規学習し、評価用の各配札について先後を交代して対戦させます。リーサル見逃し率も自動計測します。

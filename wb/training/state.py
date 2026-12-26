@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from wb.features.schema import schema
+from wb.features.schema import PHASE_ONE, PHASE_TWO, compatible, schema
 from wb.paths import deck_path
 
 FORMAT = "wb-mixed-v1"
@@ -17,13 +17,13 @@ def read(path):
     data = torch.load(path, map_location="cpu", weights_only=True)
     if not isinstance(data, dict) or data.get("format") != FORMAT:
         raise ValueError("再開用の状態ファイルを指定してください。重みだけの復元は --load を使用します")
-    # This specific transition keeps H2, the vocabulary and the legacy model intact.
-    current = schema()["sha256"]
-    if (data["schema"] == "099649e34ed47f0045b49a6d275ae4e1ee18e70e4954826e93b87f018543c02a"
-            and current == "4e76babc18087f4c0e9c3b5e41f02fd0247ef8bdeb23283a8493fa9aad86fd81"):
-        data["contract"].update(card_encoder="off", lethal_sha256=None, lethal_coef=1.0, lethal_batch=32)
-    elif data["schema"] != current:
+    if not compatible(data["schema"], legacy=True):
         raise ValueError("入力スキーマまたはカード語彙が保存時と異なります")
+    if data["schema"] == PHASE_ONE:
+        data["contract"].update(card_encoder="off", lethal_sha256=None, lethal_coef=1.0, lethal_batch=32)
+    if data["schema"] in (PHASE_ONE, PHASE_TWO):
+        from wb.training.experiments import DEFAULTS
+        data["contract"].update(DEFAULTS)
     return data
 
 

@@ -33,6 +33,8 @@ def _history(batches, start, matches):
                 number, seat = decision[:2]
                 if len(decision) > 3:
                     row.layout = decision[3]
+                if len(decision) > 4:
+                    row.logp = decision[4]
                 index = number - start
                 if matches is not None:
                     opponent, learner = matches[index]

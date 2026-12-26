@@ -81,10 +81,16 @@ def _overlap_enabled(args, model):
     return bool(mode and next(model.parameters()).is_cuda and min(args.games, args.batch_size) > 1)
 
 
+def _needs_history(args):
+    return getattr(args, "algorithm", "reinforce") != "reinforce" or getattr(args, "value_metrics", False)
+
+
 def _train(args, model, optimizer, summary, stream, clip_stats, pools, *, rollout=None):
     with ExitStack() as stack:
         executor = backward_stream = prep = None
-        if pools and _overlap_enabled(args, model):
+        if _needs_history(args):
+            print("全対局の収集後に価値予測と学習を実行します")
+        elif pools and _overlap_enabled(args, model):
             backward_stream = torch.cuda.Stream(device=next(model.parameters()).device)
             stack.callback(backward_stream.synchronize)
             if _setting("WB_PREFETCH", 0):
@@ -214,25 +220,41 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
 
             final_rewards = [state.rewards for state in states]
         mean_entropy = None
-        if pipeline is not None:
-            if history:
-                raise RuntimeError("未処理の学習履歴があります")
-            with capture.region("WB backward join") if capture else nullcontext():
-                batch_entropy_count, peak_rows = pipeline.finish()
-            vram.rows = max(vram.rows, peak_rows)
-            has_decisions = bool(pipeline.tasks)
-        else:
-            batch_entropy_count = 0
-            for decisions in _chunks(history, args.train_chunk, max_rows):
-                num_entropy, num_rows = _backward_chunk(
-                    model, device, decisions, final_rewards, count,
-                    entropy_enabled, used_entropy_coef, batch_entropy_sum,
-                )
-                batch_entropy_count += num_entropy
-                vram.rows = max(vram.rows, num_rows)
-            has_decisions = bool(history)
+        trajectory = None
+        algorithm = getattr(args, "algorithm", "reinforce")
+        if history and _needs_history(args):
+            from wb.training.trajectory import Trajectory
+            trajectory = Trajectory(args, model, history, final_rewards, max_rows)
         lethal_loss = None
-        if has_decisions:
+        epochs = args.ppo_epochs if algorithm == "ppo" else 1
+        for epoch in range(epochs):
+            if epoch:
+                optimizer.zero_grad(set_to_none=True)
+            if pipeline is not None:
+                if history:
+                    raise RuntimeError("未処理の学習履歴があります")
+                with capture.region("WB backward join") if capture else nullcontext():
+                    batch_entropy_count, peak_rows = pipeline.finish()
+                vram.rows = max(vram.rows, peak_rows)
+                has_decisions = bool(pipeline.tasks)
+            elif trajectory is not None and algorithm != "reinforce":
+                # Update the entropy controller once using the initial policy.
+                batch_entropy_count, peak_rows = trajectory.backward(
+                    model, count, used_entropy_coef, batch_entropy_sum if not epoch else None)
+                vram.rows = max(vram.rows, peak_rows)
+                has_decisions = True
+            else:
+                batch_entropy_count = 0
+                for decisions in _chunks(history, args.train_chunk, max_rows):
+                    num_entropy, num_rows = _backward_chunk(
+                        model, device, decisions, final_rewards, count,
+                        entropy_enabled, used_entropy_coef, batch_entropy_sum,
+                    )
+                    batch_entropy_count += num_entropy
+                    vram.rows = max(vram.rows, num_rows)
+                has_decisions = bool(history)
+            if not has_decisions:
+                break
             if teacher is not None:
                 lethal_loss = teacher.loss(model, device, args.lethal_batch, args.seed, updates)
                 (args.lethal_coef * lethal_loss).backward()
@@ -253,6 +275,8 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
                 )
             optimizer.step()
             updates += 1
+        if trajectory is not None:
+            trajectory.write(start + count, updates, perf_counter() - begin)
         # バッチ全体の平均正規化エントロピー
         if entropy_enabled and batch_entropy_count > 0:
             mean_entropy = (
@@ -301,6 +325,9 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
         )
         if pipeline is not None:
             message += f" | 先行逆伝播={pipeline.early_games}/{count}局"
+        if trajectory is not None and trajectory.metrics["epochs"]:
+            last = trajectory.metrics["epochs"][-1]
+            message += f" | PPO KL={last['approx_kl']:.5f} clip={last['clip_fraction']:.2%}"
         if lethal_loss is not None:
             message += f" | lethal_nll={lethal_loss.item():.4f}"
         if mean_entropy is not None:

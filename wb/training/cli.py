@@ -65,8 +65,11 @@ def main(argv=None, *, run_dir=None):
     parser.add_argument("--self-rate", type=float, default=None, help="混合時の自己対戦割合（既定0.5）")
     parser.add_argument("--opponent-action", choices=["argmax", "sample"], default=None, help="固定相手の手の選択（既定argmax）")
     parser.add_argument("--hidden", type=int, default=64, help="方策ネットワークの隠れ層ユニット数")
+    from wb.training import experiments
+    experiments.add_options(parser)
     args = parser.parse_args(argv)
     args.run_dir = run_dir
+    experiments.validate(args, parser)
     from wb.paths import checkpoint_path
     if run_dir is None and (args.resume or args.state_every is not None):
         parser.error("--resume / --state-every は train.py を使用してください")

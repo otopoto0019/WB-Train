@@ -1,6 +1,7 @@
 import argparse
 import json
 from collections import Counter
+from itertools import product
 from math import ceil, isfinite
 import time
 from contextlib import nullcontext
@@ -10,18 +11,23 @@ import torch
 from torch.distributions import Categorical
 from wb.paths import DECKS
 from wb.evaluation.diagnostics import Diagnostics
+from wb.evaluation.matchups import by_deck, paired_interval
+from wb.game.catalog import deck
 from wb.evaluation.lethal import search
 from wb.features import encoder
 from wb.monitoring.play_log import LoggedEnv
 from wb.environment.python_env import ShadowverseEnv
 
 from wb.models.checkpoint import load_model
+from wb.models.cards import value_scores
+from wb.monitoring.value import ValueErrors
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("before", type=Path, help="学習前の重み")
     parser.add_argument("after", type=Path, help="学習後の重み")
     parser.add_argument("--deck", default=DECKS / "w_zikkentai.json")
+    parser.add_argument("--other-deck", type=Path, help="別デッキと先後・モデルを入れ替えて各seedで4局")
     parser.add_argument("--pairs", type=int, default=1)
     parser.add_argument("--seed", type=int, default=10000000)
     parser.add_argument("--log", type=Path)
@@ -33,6 +39,7 @@ def main(argv=None):
     parser.add_argument("--lethal-nodes", type=int, default=64)
     parser.add_argument("--lethal-depth", type=int, default=10)
     parser.add_argument("--lethal-ms", type=float, help="0で時間制限なし。通常20、計測時0")
+    parser.add_argument("--value-metrics", action="store_true", help="価値予測と終局報酬の誤差をターン帯ごとに集計")
     parser.add_argument("--measure-lethal", action="store_true", help="指し手を変えず両者のリーサル見逃し率を計測")
     parser.add_argument("--lethal-hp", type=int, default=10, help="計測する相手の残り体力の上限")
     parser.add_argument("--report", type=Path, help="勝敗・融合・計測結果を新規JSONに保存")
@@ -63,11 +70,15 @@ def main(argv=None):
         parser.error("--pairs には1以上を指定してください。")
 
     torch.set_num_threads(1)
-    before = load_model(args.before)
-    after = load_model(args.after)
+    before = load_model(args.before, with_value=args.value_metrics)
+    after = load_model(args.after, with_value=args.value_metrics)
+    errors = {side: ValueErrors() for side in stats}
 
     # wins[0] は学習後モデルが先攻で勝った数、wins[1] は後攻で勝った数。
-    diagnostics = Diagnostics(args) if args.measure_lethal or args.report else None
+    diagnostics = Diagnostics(args) if args.measure_lethal or args.report or args.other_deck or args.value_metrics else None
+    decks = [args.deck, args.other_deck or args.deck]
+    orders = (0, 1) if args.other_deck else (0,)
+    per_seat = args.pairs * len(orders)
     outcomes = []
     wins = [0, 0]
     log_context = args.log.open("x", encoding="utf-8") if args.log else nullcontext()
@@ -78,24 +89,34 @@ def main(argv=None):
         else:
             env = LoggedEnv(args.deck, args.deck, stream)
 
+        original = env._decks
+        if args.other_deck:
+            original = (original[0], deck(args.other_deck, False))
         with torch.inference_mode():
             for seed in range(args.seed, args.seed + args.pairs):
-                for after_seat in (0, 1):
+                for order, after_seat in product(orders, (0, 1)):
+                    env._decks = original[::-1] if order else original
+                    after_deck = order ^ after_seat
                     if stream is not None:
                         names = [args.before.name, args.before.name]
                         names[after_seat] = args.after.name
+                        if args.other_deck:
+                            for seat in (0, 1):
+                                names[seat] += f" ({Path(decks[order ^ seat]).name})"
                         env.seats = names
 
                     started = time.perf_counter()
                     t = env.reset(seed)
 
                     if diagnostics:
-                        diagnostics.begin(seed)
+                        diagnostics.begin(seed, env._decks, order if args.other_deck else None)
                     pending = ()
+                    estimates = []
                     action_history = [] if args.audit_dir else None
                     while not t.done:
                         model = after if t.player == after_seat else before
-                        scores = model(encoder.policy_inputs(t, model))
+                        rows = encoder.policy_inputs(t, model)
+                        scores = model(rows)
 
                         if (args.audit_dir and audit_count < args.audit_limit
                                 and len(action_history) % args.audit_stride == 0):
@@ -107,6 +128,9 @@ def main(argv=None):
 
                         choice = scores.argmax().item()
                         side = "after" if t.player == after_seat else "before"
+                        if args.value_metrics and len(t.actions) > 1:
+                            context = rows[:1, :model.context_width].clone()
+                            estimates.append((side, t.player, context[0], value_scores(model, context).item()))
                         if (args.lethal in (side, "both") and not t.observation["mulligan"]
                                 and not pending and t.actions != (("end",),)):
                             result = search(env._game, nodes=args.lethal_nodes,
@@ -137,9 +161,14 @@ def main(argv=None):
 
                     if stream:
                         env.record_episode_time(time.perf_counter() - started)
+                    for side, seat, context, prediction in estimates:
+                        errors[side].add(context, prediction, t.rewards[seat])
                     wins[after_seat] += int(t.winner == after_seat)
                     if diagnostics:
-                        outcomes.append(dict(seed=seed, after_seat=after_seat, winner=t.winner))
+                        outcome = dict(seed=seed, after_seat=after_seat, winner=t.winner)
+                        if args.other_deck:
+                            outcome.update(first_deck=order, after_deck=after_deck)
+                        outcomes.append(outcome)
 
         if stream:
             env.write_summary(training=False)
@@ -153,9 +182,9 @@ def main(argv=None):
               f"未発見={n-c['found']} (時間={c['time']} 手数上限={c['depth']} "
               f"探索数上限={c['nodes']}) 未知分岐除外={c['skipped']} "
               f"平均={sum(values)/n:.2f}ms p95={values[ceil(.95*n)-1]:.2f}ms")
-    total = args.pairs * 2
-    print(f"学習後・先攻: {wins[0]}/{args.pairs} 勝")
-    print(f"学習後・後攻: {wins[1]}/{args.pairs} 勝")
+    total = per_seat * 2
+    print(f"学習後・先攻: {wins[0]}/{per_seat} 勝")
+    print(f"学習後・後攻: {wins[1]}/{per_seat} 勝")
     print(f"学習後の総合勝率: {sum(wins)}/{total} = {sum(wins) / total:.1%}")
 
     if diagnostics:
@@ -165,12 +194,23 @@ def main(argv=None):
                                   depth=args.lethal_depth, ms=args.lethal_ms),
                       misses=diagnostics.misses)
         for side, model, path, by_seat in (
-            ("before", before, args.before, [args.pairs - wins[1], args.pairs - wins[0]]),
+            ("before", before, args.before, [per_seat - wins[1], per_seat - wins[0]]),
             ("after", after, args.after, wins),
         ):
             report[side] = dict(model=str(path), sha256=model.audit_file_sha256,
                                 hierarchical=model.hierarchical, wins_by_seat=by_seat,
                                 win_rate=sum(by_seat) / total, **diagnostics.report(side))
+            if args.value_metrics:
+                report[side]["value_errors"] = errors[side].report()
+                print(f"{side} 価値予測の平均二乗誤差 " + " ".join(
+                    f"{band}={v['mse']:.4f}" for band, v in errors[side].report().items()))
+        report["after"]["seed_win_rate_ci95"] = paired_interval(outcomes)
+        if args.other_deck:
+            report["decks"] = list(map(str, decks))
+            report["after"]["by_deck_and_seat"] = by_deck(outcomes, decks)
+            for cell in report["after"]["by_deck_and_seat"]:
+                seat = ("先攻", "後攻")[cell["seat"]]
+                print(f"学習後 {cell['deck']} {seat} {cell['wins']}/{cell['games']} 勝")
         if args.report:
             args.report.parent.mkdir(parents=True, exist_ok=True)
             with args.report.open("x", encoding="utf8") as stream:

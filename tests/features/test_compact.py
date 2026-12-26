@@ -42,6 +42,9 @@ class CompactTest(unittest.TestCase):
         ref = [torch.distributions.Categorical(logits=x) for x in dense]
         lp = torch.stack([d.logits[i] for d,i in zip(ref,choices)])
         entropy = torch.stack([d.entropy() for d in ref])
+        from wb.rollout.sampler import behavior_logp
+        sampled = behavior_logp(logits.detach(), sizes, choices, [r.layout for r in rows])
+        torch.testing.assert_close(torch.tensor(sampled), lp)
         torch.testing.assert_close(dist.logp, lp)
         torch.testing.assert_close(dist.entropy, entropy)
         a,b = [torch.autograd.grad(x.sum(),logits)[0] for x in (lp+entropy,dist.logp+dist.entropy)]
