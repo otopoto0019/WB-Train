@@ -14,17 +14,17 @@ ENV = {
 OPTIONS = {
     "training": {"games", "device", "workers", "batch_size", "train_chunk", "seed", "lr",
                  "rollout_jobs", "entropy_coef", "entropy_lr", "entropy_min", "entropy_max",
-                 "target_entropy", "policy_clip", "value_clip", "load", "output"},
+                 "state_every", "target_entropy", "policy_clip", "value_clip", "load", "output"},
     "model": {"depth", "hidden", "candidate_features", "hierarchical_fusion"},
     "self_play": {"self_rate", "opponent_action", "p1", "p2", "opponents"},
 }
 
 
-def resolve(paths, argv):
+def resolve(paths, argv, *, base=None):
     import yaml
     options, environment = {}, {}
-    for path in paths:
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8-sig"))
+    for path in [None, *paths]:
+        data = (base or {}) if path is None else yaml.safe_load(Path(path).read_text(encoding="utf-8-sig"))
         if not isinstance(data, dict):
             raise ValueError(f"{path}: expected a mapping")
         for section, settings in data.items():

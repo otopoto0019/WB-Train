@@ -45,6 +45,16 @@ python train.py --config configs/train.yaml
 計測結果は `profiles/` に入ります。`--output` と `--runs-dir` で保存先を指定できます。
 従来のコマンドでは保存方法と既定の学習パラメーターを維持しています。
 
+### 融合方式の比較・リーサル計測・再開
+
+```powershell
+python tools/compare_fusion.py --device cpu --workers 2 --games 128 --batch-size 8 --pairs 20
+```
+
+通常方式と階層型を個別に学習し、対戦結果とリーサル見逃し率を `runs/fusion_*/summary.json` にまとめます。
+既存モデルは `compare.py --measure-lethal` で評価でき、`train.py --resume` で途中保存した学習を再開できます。
+[コマンド例と集計方法](docs/training.md#融合の学習方式を比較する) を参照してください。
+
 ## 目的別の案内
 
 | 目的 | 参照先 |

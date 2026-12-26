@@ -1,21 +1,23 @@
-from wb.paths import DECKS
 import argparse
+import json
 from collections import Counter
 from math import ceil, isfinite
-from wb.evaluation.lethal import search
 import time
 from contextlib import nullcontext
 from pathlib import Path
 
 import torch
 from torch.distributions import Categorical
+from wb.paths import DECKS
+from wb.evaluation.diagnostics import Diagnostics
+from wb.evaluation.lethal import search
 from wb.features import encoder
 from wb.monitoring.play_log import LoggedEnv
 from wb.environment.python_env import ShadowverseEnv
 
 from wb.models.checkpoint import load_model
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("before", type=Path, help="学習前の重み")
     parser.add_argument("after", type=Path, help="学習後の重み")
@@ -30,8 +32,21 @@ def main():
                         help="確定リーサル探索の使用側。after は第2引数のモデル")
     parser.add_argument("--lethal-nodes", type=int, default=64)
     parser.add_argument("--lethal-depth", type=int, default=10)
-    parser.add_argument("--lethal-ms", type=float, default=20, help="0で時間制限なし")
-    args = parser.parse_args()
+    parser.add_argument("--lethal-ms", type=float, help="0で時間制限なし。通常20、計測時0")
+    parser.add_argument("--measure-lethal", action="store_true", help="指し手を変えず両者のリーサル見逃し率を計測")
+    parser.add_argument("--lethal-hp", type=int, default=10, help="計測する相手の残り体力の上限")
+    parser.add_argument("--report", type=Path, help="勝敗・融合・計測結果を新規JSONに保存")
+    args = parser.parse_args(argv)
+    if args.measure_lethal and args.lethal != "off":
+        parser.error("--measure-lethal とリーサル手順の強制は同時に使えません")
+    if args.lethal_hp < 1:
+        parser.error("--lethal-hp は1以上です")
+    if args.report and args.log and args.report.resolve() == args.log.resolve():
+        parser.error("--report と --log には別のファイル名を指定してください")
+    if args.report and args.report.exists():
+        parser.error("--report は新規ファイルを指定してください")
+    if args.lethal_ms is None:
+        args.lethal_ms = 0 if args.measure_lethal else 20
     if (args.lethal_nodes < 1 or not 1 <= args.lethal_depth <= 64
             or not isfinite(args.lethal_ms) or args.lethal_ms < 0):
         parser.error("探索数は1以上、深さは1～64、時間は0以上にしてください")
@@ -52,6 +67,8 @@ def main():
     after = load_model(args.after)
 
     # wins[0] は学習後モデルが先攻で勝った数、wins[1] は後攻で勝った数。
+    diagnostics = Diagnostics(args) if args.measure_lethal or args.report else None
+    outcomes = []
     wins = [0, 0]
     log_context = args.log.open("x", encoding="utf-8") if args.log else nullcontext()
 
@@ -72,11 +89,12 @@ def main():
                     started = time.perf_counter()
                     t = env.reset(seed)
 
+                    if diagnostics:
+                        diagnostics.begin(seed)
                     pending = ()
                     action_history = [] if args.audit_dir else None
                     while not t.done:
                         model = after if t.player == after_seat else before
-                        #scores = model(encoder.inputs(t, width=model.net[0].in_features))
                         scores = model(encoder.policy_inputs(t, model))
 
                         if (args.audit_dir and audit_count < args.audit_limit
@@ -106,15 +124,22 @@ def main():
                         if forced:
                             choice = t.actions.index(pending[0])
                             pending = pending[1:]
+                        if diagnostics:
+                            diagnostics.observe(env._game, t, side, choice, scores)
+                        action = t.actions[choice]
                         if action_history is not None:
-                            action_history.append(t.actions[choice])
+                            action_history.append(action)
                         t = env.step(choice)
+                        if diagnostics:
+                            diagnostics.advance(action, t)
                         if forced and not pending and t.winner != actor:
                             raise RuntimeError("探索手順と実戦結果が一致しません")
 
                     if stream:
                         env.record_episode_time(time.perf_counter() - started)
                     wins[after_seat] += int(t.winner == after_seat)
+                    if diagnostics:
+                        outcomes.append(dict(seed=seed, after_seat=after_seat, winner=t.winner))
 
         if stream:
             env.write_summary(training=False)
@@ -132,6 +157,25 @@ def main():
     print(f"学習後・先攻: {wins[0]}/{args.pairs} 勝")
     print(f"学習後・後攻: {wins[1]}/{args.pairs} 勝")
     print(f"学習後の総合勝率: {sum(wins)}/{total} = {sum(wins) / total:.1%}")
+
+    if diagnostics:
+        report = dict(games=total, seed=args.seed, deck=str(args.deck), outcomes=outcomes,
+                      search=dict(measure=args.measure_lethal, override=args.lethal,
+                                  hp=args.lethal_hp, nodes=args.lethal_nodes,
+                                  depth=args.lethal_depth, ms=args.lethal_ms),
+                      misses=diagnostics.misses)
+        for side, model, path, by_seat in (
+            ("before", before, args.before, [args.pairs - wins[1], args.pairs - wins[0]]),
+            ("after", after, args.after, wins),
+        ):
+            report[side] = dict(model=str(path), sha256=model.audit_file_sha256,
+                                hierarchical=model.hierarchical, wins_by_seat=by_seat,
+                                win_rate=sum(by_seat) / total, **diagnostics.report(side))
+        if args.report:
+            args.report.parent.mkdir(parents=True, exist_ok=True)
+            with args.report.open("x", encoding="utf8") as stream:
+                json.dump(report, stream, indent=2, ensure_ascii=False)
+        return report
 
 
 if __name__ == "__main__":

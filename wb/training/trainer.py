@@ -90,20 +90,27 @@ def _train(args, model, optimizer, summary, stream, clip_stats, pools, *, rollou
                 prep = stack.enter_context(ThreadPoolExecutor(1, thread_name_prefix="batch-pack"))
             executor = stack.enter_context(ThreadPoolExecutor(1, thread_name_prefix="batch-backward"))
             print("同一バッチ内で CPU 対局と GPU 逆伝播を並行実行")
+        checkpoint = None
+        if getattr(args, "run_dir", None) is not None:
+            from wb.training.state import TrainingState
+            _, _, plan, results = pools
+            checkpoint = TrainingState(args, model, optimizer, plan, results)
+            args.resumed_games = checkpoint.games
         capture = None
         updates = _setting("WB_CUDA_PROFILE", 0)
         if updates:
             from wb.monitoring.cuda_profile import Capture
             capture = Capture(next(model.parameters()).device, args.output,
                               _setting("WB_CUDA_WARMUP", 2), updates,
-                              math.ceil(args.games/args.batch_size), getattr(args, "run_dir", None))
+                              math.ceil((args.games - getattr(args, "resumed_games", 0)) / args.batch_size),
+                              getattr(args, "run_dir", None))
             stack.callback(capture.close)
         _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
-                    rollout, executor, backward_stream, capture, prep)
+                    rollout, executor, backward_stream, capture, prep, checkpoint)
 
 
 def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
-                rollout, executor, backward_stream, capture, prep=None):
+                rollout, executor, backward_stream, capture, prep=None, checkpoint=None):
     if rollout is None:
         rollout = parallel_rollout
     device = next(model.parameters()).device
@@ -112,10 +119,13 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
     if vram.interval or max_rows:
         print(f"VRAM 計測間隔={vram.interval}更新, 学習候補行上限={max_rows or 'なし'}, "
               f"定期診断={vram.probe}局, 中間保存={vram.save}局, 追加の解放閾値={vram.trim or 'なし'} MiB")
+    offset = checkpoint.games if checkpoint else 0
+    updates = checkpoint.updates if checkpoint else 0
+    vram.games = offset
     started = perf_counter()
 
     # エントロピー正則化の初期設定
-    entropy_coef = args.entropy_coef
+    entropy_coef = checkpoint.beta if checkpoint else args.entropy_coef
     target_entropy = args.target_entropy
     entropy_lr = args.entropy_lr
     entropy_min = args.entropy_min
@@ -140,9 +150,10 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
             )
     entropy_enabled = entropy_coef > 0.0
 
-    for start in range(0, args.games, args.batch_size):
+
+    for local_step, start in enumerate(range(offset, args.games, args.batch_size)):
         if capture:
-            capture.begin(start // args.batch_size)
+            capture.begin(local_step)
         begin = perf_counter()
         count = min(args.batch_size, args.games - start)
         optimizer.zero_grad(set_to_none=True)
@@ -242,6 +253,7 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
                     error_if_nonfinite=True,
                 )
             optimizer.step()
+            updates += 1
         # バッチ全体の平均正規化エントロピー
         if entropy_enabled and batch_entropy_count > 0:
             mean_entropy = (
@@ -277,9 +289,11 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
         #print(f"{start + count}/{args.games} 局、{(start + count)/(perf_counter()-started):.2f} 局/秒", flush=True)
 
         if capture:
-            capture.finish(start // args.batch_size, count)
+            capture.finish(local_step, count)
+        if checkpoint is not None:
+            checkpoint.advance(start + count, entropy_coef, updates, start + count == args.games)
         speed = (
-                (start + count)
+                (start + count - offset)
                 / (perf_counter() - started)
         )
         message = (
@@ -298,6 +312,6 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
                     f" | target={target_entropy:.3f}"
                     f" | next_beta={entropy_coef:.6f}"
                 )
-        message += vram.report(start // args.batch_size + 1, start, start + count,
+        message += vram.report(updates, start, start + count,
                                start + count == args.games, model)
         print(message, flush=True)

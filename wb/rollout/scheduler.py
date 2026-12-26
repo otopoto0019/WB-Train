@@ -2,25 +2,53 @@
 import random
 
 
+class MatchSchedule:
+    """Keep the unconsumed shuffled block, seat rotation and local RNG across restarts."""
+    def __init__(self, games, count, rate, seed):
+        self.games, self.count, self.rate = games, count, rate
+        self.rng = random.Random(seed)
+        self.seats = [self.rng.randrange(2) for _ in range(count)]
+        self.order = []
+        self.pending = []
+        self.position = 0
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.position >= self.games:
+            raise StopIteration
+        if not self.pending:
+            start = self.position
+            end = min(start + 256, self.games)
+            own = round(end * self.rate) - round(start * self.rate)
+            batch = [(-1, -1)] * own
+            for _ in range(end - start - own):
+                if not self.order:
+                    self.order = list(range(self.count))
+                    self.rng.shuffle(self.order)
+                index = self.order.pop()
+                batch.append((index, self.seats[index]))
+                self.seats[index] ^= 1
+            self.rng.shuffle(batch)
+            self.pending = batch[::-1]
+        self.position += 1
+        return self.pending.pop()
+
+    def state_dict(self):
+        return dict(position=self.position, rng=self.rng.getstate(), seats=self.seats.copy(),
+                    order=self.order.copy(), pending=self.pending.copy())
+
+    def load_state_dict(self, state):
+        self.position = state["position"]
+        self.rng.setstate(state["rng"])
+        self.seats = state["seats"].copy()
+        self.order = state["order"].copy()
+        self.pending = state["pending"].copy()
+
+
 def schedule(games, count, rate, seed):
-    """(固定相手の番号, 学習側の席)。自己対戦は(-1,-1)。バッチ境界でリセットしない。"""
-    rng = random.Random(seed)
-    seats = [rng.randrange(2) for _ in range(count)]
-    order = []
-    # 最大256局ずつシャッフル。累積自己対戦数を丸めて総数を保つ。
-    for start in range(0, games, 256):
-        end = min(start + 256, games)
-        own = round(end * rate) - round(start * rate)
-        batch = [(-1, -1)] * own
-        for _ in range(end - start - own):
-            if not order:
-                order = list(range(count))
-                rng.shuffle(order)
-            index = order.pop()
-            batch.append((index, seats[index]))
-            seats[index] ^= 1
-        rng.shuffle(batch)
-        yield from batch
+    return MatchSchedule(games, count, rate, seed)
 
 
 def group_matches(matches, jobs):

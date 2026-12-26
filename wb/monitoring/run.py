@@ -6,7 +6,7 @@ import subprocess
 from datetime import datetime, timezone
 from time import perf_counter
 
-from wb.paths import ROOT
+from wb.paths import ROOT, deck_path
 
 
 def revision():
@@ -30,6 +30,9 @@ def start(args):
         config[section] = json.loads(json.dumps(values, default=str))
     # Do not include the just-created checkpoint as a future output path.
     config["training"].pop("output", None)
+    for key in ("p1", "p2"):
+        config["self_play"][key] = str(deck_path(getattr(args, key)).resolve())
+    config["self_play"]["opponents"] = [str(p.resolve()) for p in args.opponents]
     for section, names in ENV.items():
         config[section] = {k: os.environ[v] for k, v in names.items() if v in os.environ}
     (run / "config.yaml").write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf8")
@@ -50,5 +53,5 @@ def finish(args, record):
     info, begin = record
     seconds = perf_counter() - begin
     info.update(completed=datetime.now(timezone.utc).isoformat(),
-                elapsed_s=seconds, games_s=args.games / seconds)
+                elapsed_s=seconds, games_s=(args.games - args.resumed_games) / seconds)
     save(args.run_dir, info)

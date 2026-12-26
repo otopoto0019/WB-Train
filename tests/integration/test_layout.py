@@ -16,8 +16,9 @@ from wb.training.config import resolve
 
 class LayoutTests(TestCase):
     def test_set_11_input_identity(self):
+        # The schema includes the training CLI source, including the resume options.
         self.assertEqual(schema()["sha256"],
-                         "adde4242404c4e382019be3ce07eb7e39a6c3b58bbdd0f6e7509c0dff53171fa")
+                         "099649e34ed47f0045b49a6d275ae4e1ee18e70e4954826e93b87f018543c02a")
 
     def test_changed_input_is_detected(self):
         original = Path.read_text

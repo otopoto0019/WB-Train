@@ -43,6 +43,9 @@ def main(argv=None, *, run_dir=None):
     parser.add_argument("--batch-size", type=int, default=1, help="各ワーカーで一度に採点する対局数（既定は1）")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--train-chunk", type=int, default=128, help="GPU逆伝播1回の局面数")
+    parser.add_argument("--resume", type=Path, help="train.py の再開用状態から続行。--games は累計局数")
+    parser.add_argument("--state-every", type=int, default=None,
+                        help="train.py の再開用状態の保存間隔（局、既定10000、0で最終のみ）")
     parser.add_argument("--load", type=Path, default=None, help="読み込むモデルのファイル")
     parser.add_argument("--entropy-coef", type=float, default=0.0, help="エントロピー正則化係数")
     parser.add_argument("--target-entropy", type=float, default=None, help="目標正規化エントロピー。指定時は係数を自動調整")
@@ -60,6 +63,14 @@ def main(argv=None, *, run_dir=None):
     args = parser.parse_args(argv)
     args.run_dir = run_dir
     from wb.paths import checkpoint_path
+    if run_dir is None and (args.resume or args.state_every is not None):
+        parser.error("--resume / --state-every は train.py を使用してください")
+    if args.resume and (args.load or args.before):
+        parser.error("--resume は --load / --before と同時に指定できません")
+    if args.state_every is None:
+        args.state_every = 10000
+    if args.state_every < 0:
+        parser.error("--state-every は0以上です")
     if args.load:
         args.load = checkpoint_path(args.load)
     if args.opponents:
