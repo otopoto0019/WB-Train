@@ -4,7 +4,8 @@ import torch
 from wb.environment.python_env import encode_model_input
 from wb.features.action import EXTRA_WIDTH
 from wb.features.encoder import history_features, inputs
-from wb.models.checkpoint import expand_candidate_weights, upgrade_rotation_weights
+from wb.models.cards import attach
+from wb.models.checkpoint import expand_candidate_weights, restore_encoder, upgrade_rotation_weights
 from wb.models.policy import EmbeddingPolicy, Policy
 from wb.models.value import EmbeddingPolicyWithBaseline, PolicyWithBaseline
 
@@ -39,6 +40,8 @@ def create_model(first, args, parser):
         model = Policy(width, hidden=args.hidden, depth=args.depth)
         print(f"従来版: 方策入力={width}")
 
+    checkpoint = {}
+    mode = getattr(args, "card_encoder", None)
     if args.load is not None:
         checkpoint = torch.load(args.load, map_location="cpu", weights_only=True)
         if "state_dict" in checkpoint:
@@ -49,12 +52,22 @@ def create_model(first, args, parser):
         else:
             # 生の state_dict を保存した従来ファイルにも対応する。
             state = checkpoint
+        restore_encoder(model, checkpoint)
+        if hasattr(model, "cards"):
+            mode = mode or model.cards.mode
+            if mode != model.cards.mode and (model.cards.mode, mode) != ("static", "shared"):
+                parser.error("指定したカードエンコーダーと保存済みモデルが一致しません")
         upgrade_rotation_weights(state)
         expand_candidate_weights(state, model, EXTRA_WIDTH[args.candidate_features])
         model.load_state_dict(state, strict=True)
 
-    if args.hierarchical_fusion or (args.load and checkpoint.get("hierarchical_fusion", False)):
+    args.card_encoder = mode or "off"
+    if args.card_encoder != checkpoint.get("card_encoder", "off"):
+        attach(model, mode, migrate=args.load is not None)
+    if hasattr(model, "cards"):
+        print(f"カードエンコーダー={model.cards.mode}")
+    if args.hierarchical_fusion or checkpoint.get("hierarchical_fusion", False):
         if not args.card_embedding or width != 1288:
             parser.error("hierarchical fusion requires H2 with card embedding")
-        model.hierarchical = True
+        args.hierarchical_fusion = model.hierarchical = True
     return model, width

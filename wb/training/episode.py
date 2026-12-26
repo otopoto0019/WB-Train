@@ -5,6 +5,7 @@ import torch
 from torch.distributions import Categorical
 
 from wb.features.encoder import policy_inputs
+from wb.models.cards import value_scores
 
 
 def play_episode(env, model, seed, entropy_coef=0.0):
@@ -77,7 +78,7 @@ def episode_steps(env, model, seed, entropy_coef=0.0):
 
     if use_baseline:
         # 終局後にまとめて計算する。各行の入力は行動選択前の観測だけ。
-        values = model.value_net(torch.stack(contexts)).squeeze(-1)
+        values = value_scores(model, torch.stack(contexts)).squeeze(-1)
 
         # 方策側では、価値予測を定数として扱う。
         advantages = rewards - values.detach()

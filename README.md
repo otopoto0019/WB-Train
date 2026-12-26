@@ -45,6 +45,18 @@ python train.py --config configs/train.yaml
 計測結果は `profiles/` に入ります。`--output` と `--runs-dir` で保存先を指定できます。
 従来のコマンドでは保存方法と既定の学習パラメーターを維持しています。
 
+### 第2段階のカード表現とリーサル蒸留
+
+教師データを作り、同梱モデルを起点に CPU で短く試す例です。教師の出力には新しいファイル名を指定します。
+
+```powershell
+python tools/collect_lethal.py --games 16 --output runs/lethal.pt
+python train.py --config configs/train.yaml --config configs/phase2.yaml --device cpu --workers 2 --games 32 --batch-size 8 --load checkpoints/opponents/policy1000000_I_G_3l.pt --lethal-data runs/lethal.pt
+```
+
+`configs/phase2.yaml` は手札・盤面の共有エンコーダーを有効にします。教師を省略するとカード表現だけを試せます。
+[各条件の比較と再開方法](docs/training.md#カード表現とリーサル蒸留) と [入力の構成](docs/features.md#カードエンコーダー) を参照してください。
+
 ### 融合方式の比較・リーサル計測・再開
 
 ```powershell

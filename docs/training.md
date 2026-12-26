@@ -40,6 +40,31 @@ python tools/benchmark.py --device cpu --workers 2 --games 64 --batch-size 32
 デッキと対戦相手の絶対パスを確認してください。ワーカー計測を有効にした場合は
 `python tools/analyze_profile.py profiles` で自分の計測結果を集計できます。
 
+## カード表現とリーサル蒸留
+
+`train.py` のカード表現と補助損失は独立して選べます。同じ初期重み・seed・融合方式・学習局数を使い、まず `--card-encoder off`（既定）、`static`、`shared` の差を調べます。次に同じ構成で `--lethal-data` の有無を比較します。既存モデルから移行する場合、`--load` は追加経路を初期出力ゼロで開始します。保存済みの方式は自動復元し、`static` から `shared` への拡張にも対応します。
+
+```powershell
+python tools/collect_lethal.py --model checkpoints/opponents/policy1000000_I_G_3l.pt --seed 20000000 --games 16 --nodes 12 --output runs/lethal.pt
+python train.py --config configs/train.yaml --config configs/phase2.yaml --load checkpoints/opponents/policy1000000_I_G_3l.pt --device cpu --workers 2 --games 32 --batch-size 8 --lethal-data runs/lethal.pt --state-every 16
+python compare.py checkpoints/opponents/policy1000000_I_G_3l.pt runs/<実行名>/checkpoints/final.pt --seed 11000000 --pairs 100 --measure-lethal --report runs/held-out.json
+```
+
+### 教師データの作り方
+
+- 既定は実験体ウィッチ同士で、両席が最大確率の手を選びます。`--deck` で両席のデッキを変更できます。学習・教師収集・評価の seed 範囲は分けてください。回帰評価用の 10000000〜10000099 は収集コマンドで除外します。
+- マリガン後、相手体力が `--hp`（既定10）以下で合法手が2〜`--max-actions`（既定24）の局面が対象です。ターン終了を除く各初手に同じ探索上限（既定12ノード、深さ10、時間制限なし）を与えます。非公開の手札・山札や乱数に依存する分岐は探索から外します。
+- 各ターンで最初に勝ち筋が見つかった局面から、初手別の手順を初期配札から再生します。Python版で検証し、C++版が有効なら両方で合法手と勝利を確認します。手順の途中も強制手を除いて保存します。同じ手順の接頭部分を共有する局面では確認できた次の手をまとめます。探索上限に達した局面だけから負例を作ることはありません。
+- 出力は H2 入力、正解マスク、初期 seed、再生手順、探索条件などを含む `.pt` です。既存ファイルの上書きや教師0件での保存は行いません。教師が少ない場合は局数や `--nodes`、`--depth` を増やします。
+
+### 学習と再開
+
+教師は通常の対戦履歴から独立しています。更新ごとに最大 `--lethal-batch`（既定32）局面を重複なしで抽出し、勝ちが確認できた手の集合 W に対する `-log Σ(a∈W) π(a|s)` の局面平均を `--lethal-coef`（既定1.0）倍して勾配クリップ前に加えます。価値の教師は従来どおり対戦報酬です。ログの `lethal_nll` は係数を掛ける前の値です。係数0で補助損失を無効にできます。
+
+YAML では `model.card_encoder` と `training.lethal_data`、`lethal_batch`、`lethal_coef` を使えます。再開時には教師ファイルの内容も照合します。移動後は同じファイルの新しいパスを `--lethal-data` で指定してください。抽出は学習 seed と更新番号で再現します。
+
+評価には教師に含めていない配札を使い、`--measure-lethal` で両席の見逃し率と勝率を確認します。探索で手を変更した場合も比較するには別途 `--lethal after --lethal-ms 0` を指定します。
+
 ## 融合の学習方式を比較する
 
 同じ初期重み、デッキ、相手の割当、学習局数で通常方式と階層型をそれぞれ新規学習し、評価用の各配札について先後を交代して対戦させます。リーサル見逃し率も自動計測します。

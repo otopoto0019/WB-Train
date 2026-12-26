@@ -1,6 +1,7 @@
 import os
 import torch
 import torch.nn.functional as F
+from wb.models.cards import encode
 
 
 def input_spec(model):
@@ -17,7 +18,7 @@ def scores(model, contexts, moves, sizes):
     return model(torch.cat((common, moves), dim=1))
 
 
-def split_logits(model, contexts, moves, sizes, groups=None):
+def split_logits(model, contexts, moves, sizes, groups=None, *, features=None):
     """既存の第1層の重みを列方向に分割する。バイアスは1回、ReLUは加算後。"""
     if getattr(model, "hierarchical", False):
         if groups is None:
@@ -25,20 +26,25 @@ def split_logits(model, contexts, moves, sizes, groups=None):
                                              torch.as_tensor(sizes, device=moves.device),
                                              output_size=len(moves))
         return model.hierarchical_scores(moves, groups, len(sizes), lambda keep:
-            _project(model, contexts, moves[keep], sizes, groups[keep]))
-    return _project(model, contexts, moves, sizes, groups)
+            _project(model, contexts, moves[keep], sizes, groups[keep], features=features))
+    return _project(model, contexts, moves, sizes, groups, features=features)
 
 
-def _project(model, contexts, moves, sizes, groups, layouts=None):
+def _project(model, contexts, moves, sizes, groups, layouts=None, *, features=None):
     n = contexts.shape[1]
     actions = moves
+    if features is None:
+        features = encode(model, contexts)
     if hasattr(model, "card_embedding"):
         slots = moves[:, -40:].reshape(-1, 10, 4)
-        emb = model.card_embedding(slots[:, :, 0].long())
+        ids = slots[:, :, 0].long()
+        emb = model.card_embedding(ids) if features is None else F.embedding(ids, features[0], padding_idx=0)
         details = torch.cat((emb, slots[:, :, 1:]), dim=2).flatten(1)
         actions = torch.cat((moves[:, :-40], details), dim=1)
     first = model.net[0]
     common = context_projection(contexts, first.weight[:, :n], first.bias)
+    if features is not None and features[1] is not None:
+        common = common + model.cards.policy(features[1])
     weight = first.weight[:, n:]
     individual = F.linear(actions, weight)
     if layouts is not None:

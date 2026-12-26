@@ -97,10 +97,21 @@ class EmbeddingPolicy(Policy):
 
         # 各枠の先頭が語彙番号。Embeddingの添字には整数型を使う。
         ids = slots[:, :, 0].long()
-        vectors = self.card_embedding(ids)
+        if hasattr(self, "cards"):
+            table, pooled = self.cards(rows[:, :1140], self.card_embedding)
+            vectors = nn.functional.embedding(ids, table, padding_idx=0)
+        else:
+            pooled = None
+            vectors = self.card_embedding(ids)
 
         # 各枠を [埋め込み8要素, コスト, 攻撃力, 体力] にする。
         details = torch.cat((vectors, slots[:, :, 1:]), dim=2).flatten(1)
 
         # 元の40要素を新しい110要素で置換し、既存の採点処理に渡す。
-        return super().forward(torch.cat((rows[:, :-40], details), dim=1))
+        inputs = torch.cat((rows[:, :-40], details), dim=1)
+        if pooled is None:
+            return super().forward(inputs)
+        x = self.net[0](inputs) + self.cards.policy(pooled)
+        for layer in list(self.net.children())[1:]:
+            x = layer(x)
+        return x.squeeze(-1)

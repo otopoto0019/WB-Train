@@ -7,6 +7,7 @@ import torch
 from torch.distributions import Categorical
 from torch.nn.utils.rnn import pad_sequence
 
+from wb.models.cards import encode, value_scores
 from wb.models.projection import split_logits
 from wb.training.cuda import transfer as compact_rows
 from wb.training.loss import FlatPolicyLoss, TrainingScores, group_metadata
@@ -62,7 +63,7 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
     # チャンク単位で一時テンソルの参照を手放す。勾配はバッチ全体で累積する。
     entropy_count = 0
     rows, games, seats, choices = zip(*decisions)
-    contexts = None
+    contexts = features = None
     reward_values = [final_rewards[i][s] for i, s in zip(games, seats)]
     packed_targets = False
     if isinstance(rows[0], compact_rows.CompactRow):
@@ -77,11 +78,13 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
         else:
             contexts, moves = compact_rows.tensors(rows, device, compact=compact or share)
             lengths = sizes
+        with training_precision(device):
+            features = encode(model, contexts)
         if compact:
             from wb.models.fusion import CompactDistribution
             from wb.models.projection import _project
             with training_precision(device):
-                logits = _project(model, contexts, moves, [len(r.moves) for r in rows], None)
+                logits = _project(model, contexts, moves, [len(r.moves) for r in rows], None, features=features)
             dist = CompactDistribution(logits.float(), rows, choices)
         else:
             metadata = group_metadata(moves, lengths, sum(sizes))
@@ -89,9 +92,9 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
                 if share:
                     from wb.models.projection import _project
                     logits = _project(model, contexts, moves, sizes, metadata[2],
-                                      [r.layout for r in rows]).float()
+                                      [r.layout for r in rows], features=features).float()
                 else:
-                    logits = split_logits(model, contexts, moves, sizes, groups=metadata[2]).float()
+                    logits = split_logits(model, contexts, moves, sizes, groups=metadata[2], features=features).float()
             dist = TrainingScores(logits, sizes, metadata)
     else:
         dist = distribution(model, rows, device)
@@ -107,7 +110,7 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
         elif contexts.shape[1] != model.context_width:
             raise ValueError("価値モデルと局面の入力幅が異なります")
         with training_precision(device):
-            values = model.value_net(contexts.to(device)).flatten().float()
+            values = value_scores(model, contexts.to(device), features).flatten().float()
         # 方策損失から価値関数への逆伝播を防ぐ。
         advantage = rewards - values.detach()
         # 価値関数の損失

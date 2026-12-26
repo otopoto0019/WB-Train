@@ -64,6 +64,11 @@ def save_policy(model, width, path):
         checkpoint["embedding_dim"] = model.card_embedding.embedding_dim
         policy_state["card_embedding.weight"] = model.card_embedding.weight.detach()
 
+    if hasattr(model, "cards"):
+        checkpoint["card_encoder"] = model.cards.mode
+        checkpoint["card_table_sha256"] = model.cards.table_sha256
+        policy_state.update({f"cards.{k}": v for k, v in model.cards.state_dict().items()})
+
     if hasattr(model, "value_net"):
         checkpoint["value_state_dict"] = model.value_net.state_dict()
         checkpoint["context_width"] = model.context_width
@@ -72,6 +77,14 @@ def save_policy(model, width, path):
         if key in checkpoint:
             checkpoint[key] = {k: v.cpu() for k, v in checkpoint[key].items()}
     torch.save(checkpoint, path)
+
+
+def restore_encoder(model, data):
+    from wb.models.cards import attach
+    if "card_encoder" in data:
+        attach(model, data["card_encoder"])
+        if data["card_table_sha256"] != model.cards.table_sha256:
+            raise ValueError("カードの印刷情報または語彙が保存時と異なります")
 
 
 def load_model(path):
@@ -109,6 +122,7 @@ def load_model(path):
             depth=depth,
         )
 
+    restore_encoder(model, data)
     upgrade_rotation_weights(state)
     model.load_state_dict(state, strict=True)
     model.hierarchical = data.get("hierarchical_fusion", False)

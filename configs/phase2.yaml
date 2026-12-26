@@ -1,0 +1,6 @@
+# Overlay for configs/train.yaml. Supply --lethal-data to enable distillation.
+model:
+  card_encoder: shared
+training:
+  lethal_batch: 32
+  lethal_coef: 1.0

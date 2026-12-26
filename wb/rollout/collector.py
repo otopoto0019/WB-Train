@@ -93,6 +93,8 @@ def decks(p1, p2):
 def sync_policy(policy, model):
     """全ジョブ終了後、対局に必要な重みだけを次のバッチに同期する。"""
     policy.net.load_state_dict(model.net.state_dict())
+    if hasattr(policy, "cards"):
+        policy.cards.load_state_dict(model.cards.state_dict())
     if hasattr(policy, "card_embedding"):
         policy.card_embedding.load_state_dict(model.card_embedding.state_dict())
 

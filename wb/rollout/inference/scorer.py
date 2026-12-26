@@ -32,6 +32,15 @@ def _compiled_mlp():
 def make_scorer(model, *, pack_weights=False):
     """Packed first-layer weights require a refresh at each job boundary."""
     from torch.nn import functional as F
+    if hasattr(model, "cards"):
+        from wb.models.projection import split_logits, _project
+
+        def score_cards(contexts, moves, sizes, singleton=False):
+            if singleton:
+                return _project(model, contexts, moves, sizes, None)
+            return split_logits(model, contexts, moves, sizes)
+
+        return score_cards
     layers = tuple(model.net)
     if not all(isinstance(m, torch.nn.Linear if i%2==0 else torch.nn.ReLU)
                for i,m in enumerate(layers)) or len(layers)%2!=1:

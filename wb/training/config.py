@@ -14,8 +14,8 @@ ENV = {
 OPTIONS = {
     "training": {"games", "device", "workers", "batch_size", "train_chunk", "seed", "lr",
                  "rollout_jobs", "entropy_coef", "entropy_lr", "entropy_min", "entropy_max",
-                 "state_every", "target_entropy", "policy_clip", "value_clip", "load", "output"},
-    "model": {"depth", "hidden", "candidate_features", "hierarchical_fusion"},
+                 "lethal_data", "lethal_coef", "lethal_batch", "state_every", "target_entropy", "policy_clip", "value_clip", "load", "output"},
+    "model": {"card_encoder", "depth", "hidden", "candidate_features", "hierarchical_fusion"},
     "self_play": {"self_rate", "opponent_action", "p1", "p2", "opponents"},
 }
 

@@ -93,7 +93,7 @@ def ordered(game, moves):
     return sorted((a for a in moves if a[0]!='end'), key=priority)
 
 
-def search(game, *, nodes=128, depth=10, ms=40):
+def search(game, *, nodes=128, depth=10, ms=40, first_action=None):
     """Call after mulligan. Only a nonempty line authorizes an override."""
     if nodes < 1 or not 1 <= depth <= 64 or ms < 0:
         raise ValueError('Invalid search limits')
@@ -119,7 +119,10 @@ def search(game, *, nodes=128, depth=10, ms=40):
         if seen.get(key, 0) >= left:
             return ()
         seen[key] = left
-        for action in ordered(g, g.moves()):
+        moves = g.moves()
+        if left == depth and first_action is not None:
+            moves = [a for a in moves if a == first_action]
+        for action in ordered(g, moves):
             check_time()
             if count >= nodes:
                 raise Limit('nodes')

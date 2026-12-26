@@ -20,6 +20,7 @@ from wb.monitoring.memory import _Monitor
 from wb.training.batch import _backward_chunk, _chunks, distribution
 from wb.monitoring.play_log import game_log, merge_stats
 from wb.training.pipeline import _BatchBackward
+from wb.training.gradient import policy_parameters
 
 
 def train_gpu(args, model, optimizer, summary, stream, clip_stats):
@@ -121,6 +122,11 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
               f"定期診断={vram.probe}局, 中間保存={vram.save}局, 追加の解放閾値={vram.trim or 'なし'} MiB")
     offset = checkpoint.games if checkpoint else 0
     updates = checkpoint.updates if checkpoint else 0
+    teacher = None
+    if getattr(args, "lethal_data", None) and args.lethal_coef:
+        from wb.training.distillation import Teacher
+        teacher = Teacher(args.lethal_data)
+        print(f"リーサル教師={len(teacher.moves)}局面 係数={args.lethal_coef}")
     vram.games = offset
     started = perf_counter()
 
@@ -225,23 +231,16 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
                 batch_entropy_count += num_entropy
                 vram.rows = max(vram.rows, num_rows)
             has_decisions = bool(history)
+        lethal_loss = None
         if has_decisions:
+            if teacher is not None:
+                lethal_loss = teacher.loss(model, device, args.lethal_batch, args.seed, updates)
+                (args.lethal_coef * lethal_loss).backward()
             if clip_stats:
                 clip_stats.record(model)
-            # 方策ネットワークのパラメータ
-            policy_params = list(
-                model.net.parameters()
-            )
-            # Card Embeddingもクリッピング対象に含める
-            if hasattr(model, "card_embedding"):
-                policy_params.extend(
-                    model.card_embedding.parameters()
-                )
-            # 重複したパラメータを除外
-            policy_params = list({id(p): p for p in policy_params}.values())
             # 方策の勾配クリッピング
             torch.nn.utils.clip_grad_norm_(
-                policy_params,
+                policy_parameters(model),
                 max_norm=args.policy_clip,
                 error_if_nonfinite=True,
             )
@@ -302,6 +301,8 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
         )
         if pipeline is not None:
             message += f" | 先行逆伝播={pipeline.early_games}/{count}局"
+        if lethal_loss is not None:
+            message += f" | lethal_nll={lethal_loss.item():.4f}"
         if mean_entropy is not None:
             message += (
                 f" | H_norm={mean_entropy:.4f}"

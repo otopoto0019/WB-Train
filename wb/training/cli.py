@@ -22,6 +22,11 @@ def main(argv=None, *, run_dir=None):
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hierarchical-fusion", action="store_true")
+    parser.add_argument("--card-encoder", choices=("off", "static", "shared"),
+                        help="H2のカード表現。static=候補の印刷情報、shared=手札・盤面でも共有")
+    parser.add_argument("--lethal-data", type=Path, help="collect_lethal.py の教師データ")
+    parser.add_argument("--lethal-batch", type=int, default=32, help="各更新の教師局面数")
+    parser.add_argument("--lethal-coef", type=float, default=1.0, help="リーサル補助損失の係数")
     parser.add_argument("--games", type=int, default=100)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--lr", type=float, default=0.0003)
@@ -65,6 +70,15 @@ def main(argv=None, *, run_dir=None):
     from wb.paths import checkpoint_path
     if run_dir is None and (args.resume or args.state_every is not None):
         parser.error("--resume / --state-every は train.py を使用してください")
+    if args.lethal_batch < 1 or not 0 <= args.lethal_coef < math.inf:
+        parser.error("lethal-batch は1以上、lethal-coef は有限の非負数を指定してください")
+    if args.lethal_data:
+        if run_dir is None or not args.lethal_data.is_file():
+            parser.error("--lethal-data は train.py で既存の教師ファイルを指定してください")
+        args.lethal_data = args.lethal_data.resolve()
+    if args.card_encoder in ("static", "shared") or args.lethal_data:
+        if not args.card_embedding or args.candidate_features != "h2":
+            parser.error("カードエンコーダーとリーサル蒸留には H2 とカード埋め込みが必要です")
     if args.resume and (args.load or args.before):
         parser.error("--resume は --load / --before と同時に指定できません")
     if args.state_every is None:
@@ -106,14 +120,13 @@ def main(argv=None, *, run_dir=None):
         parser.error("games と lr には正の値を指定してください。")
 
     paths = [p.resolve() for p in (args.before, args.output, args.log) if p]
+    if args.lethal_data in paths:
+        parser.error("教師データと出力ファイルには別のパスを指定してください")
     if len(paths) != len(set(paths)):
         parser.error("--before、--output、--log には別々のファイルを指定してください。")
     if args.before and args.before.exists():
         parser.error("--before には新しいファイル名を指定してください。")
 
-    if run_dir is not None:
-        from wb.monitoring import run
-        record = run.start(args)
     torch.manual_seed(args.seed)
     torch.set_num_threads(1)
 
@@ -121,6 +134,9 @@ def main(argv=None, *, run_dir=None):
     env = ShadowverseEnv(args.p1, args.p2)
     first = env.reset(args.seed)
     model, width = create_model(first, args, parser)
+    if run_dir is not None:
+        from wb.monitoring import run
+        record = run.start(args)
     optimizer = create_optimizer(model, args, parser)
     from wb.training.gradient import ClipStats, clip_model_gradients
     clip_stats = ClipStats(max_norm=args.policy_clip) if args.clip_stats else None

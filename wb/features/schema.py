@@ -30,6 +30,8 @@ def source_hashes():
             content = (ROOT / path).read_text(encoding="utf-8-sig")
             actual[path] = hashlib.sha256(content.encode()).hexdigest()
         result[name] = record["legacy"] if actual == record["files"] else digest(actual)
+    result["card_encoder"] = hashlib.sha256(
+        (ROOT / "wb/models/cards.py").read_text(encoding="utf8").encode()).hexdigest()
     return result
 
 
