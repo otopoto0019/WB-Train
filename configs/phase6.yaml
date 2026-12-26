@@ -1,0 +1,2 @@
+model:
+  card_encoder: transformer

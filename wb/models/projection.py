@@ -47,6 +47,14 @@ def _project(model, contexts, moves, sizes, groups, layouts=None, *, features=No
         common = common + model.cards.policy(features[1])
     weight = first.weight[:, n:]
     individual = F.linear(actions, weight)
+    if features is not None and model.cards.mode == "transformer":
+        if layouts is not None:
+            raise ValueError("Attention requires full action features")
+        if groups is None:
+            groups = torch.repeat_interleave(torch.arange(len(sizes), device=moves.device),
+                                             torch.as_tensor(sizes, device=moves.device),
+                                             output_size=len(moves))
+        individual = individual + model.cards.attention.cross(actions, features[2], groups)
     if layouts is not None:
         individual = fusion_projection(actions, individual, weight, sizes, layouts)
     if groups is None:

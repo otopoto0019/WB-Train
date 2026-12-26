@@ -231,6 +231,7 @@ def main(argv=None):
         ):
             report[side] = dict(model=str(path), sha256=model.audit_file_sha256,
                                 hierarchical=model.hierarchical, fusion_count=hasattr(model, "fusion_count"),
+                                card_encoder=getattr(getattr(model, "cards", None), "mode", "off"),
                                 wins_by_seat=by_seat,
                                 win_rate=sum(by_seat) / total, **diagnostics.report(side))
             if args.value_metrics:

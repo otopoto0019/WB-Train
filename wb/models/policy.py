@@ -102,7 +102,8 @@ class EmbeddingPolicy(Policy):
         # 各枠の先頭が語彙番号。Embeddingの添字には整数型を使う。
         ids = slots[:, :, 0].long()
         if hasattr(self, "cards"):
-            table, pooled = self.cards(rows[:, :1140], self.card_embedding)
+            features = self.cards(rows[:, :1140], self.card_embedding)
+            table, pooled = features[:2]
             vectors = nn.functional.embedding(ids, table, padding_idx=0)
         else:
             pooled = None
@@ -116,6 +117,8 @@ class EmbeddingPolicy(Policy):
         if pooled is None:
             return super().forward(inputs)
         x = self.net[0](inputs) + self.cards.policy(pooled)
+        if self.cards.mode == "transformer":
+            x = x + self.cards.attention.cross(inputs[:, 1140:], features[2], None)
         for layer in list(self.net.children())[1:]:
             x = layer(x)
         return x.squeeze(-1)

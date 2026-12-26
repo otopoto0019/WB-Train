@@ -22,8 +22,8 @@ def main(argv=None, *, run_dir=None):
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hierarchical-fusion", action="store_true")
-    parser.add_argument("--card-encoder", choices=("off", "static", "shared"),
-                        help="H2のカード表現。static=候補の印刷情報、shared=手札・盤面でも共有")
+    parser.add_argument("--card-encoder", choices=("off", "static", "shared", "transformer"),
+                        help="H2のカード表現。static=候補の印刷情報、shared=手札・盤面でも共有、transformer=候補との注意機構")
     parser.add_argument("--lethal-data", type=Path, help="collect_lethal.py の教師データ")
     parser.add_argument("--lethal-batch", type=int, default=32, help="各更新の教師局面数")
     parser.add_argument("--lethal-coef", type=float, default=1.0, help="リーサル補助損失の係数")
@@ -79,7 +79,7 @@ def main(argv=None, *, run_dir=None):
         if run_dir is None or not args.lethal_data.is_file():
             parser.error("--lethal-data は train.py で既存の教師ファイルを指定してください")
         args.lethal_data = args.lethal_data.resolve()
-    if args.card_encoder in ("static", "shared") or args.lethal_data:
+    if args.card_encoder in ("static", "shared", "transformer") or args.lethal_data:
         if not args.card_embedding or args.candidate_features != "h2":
             parser.error("カードエンコーダーとリーサル蒸留には H2 とカード埋め込みが必要です")
     if args.resume and (args.load or args.before):

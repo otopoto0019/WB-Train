@@ -148,7 +148,8 @@ def _play(first, assignments, args, logging, slot):
                     moves = torch.cat([v[1] for v in parts])
             compact = has_layout and compact_hierarchy(model)
             share = (has_layout and not getattr(model, "hierarchical", False) and os.getenv("WB_SHARE_FUSION") == "1"
-                     and model.card_embedding.embedding_dim == 8)
+                     and model.card_embedding.embedding_dim == 8
+                     and not hasattr(getattr(model, "cards", None), "attention"))
             if has_layout and not compact and not share:
                 from wb.features.h2.fusion import expand_batch
                 moves = torch.from_numpy(expand_batch(parts, layouts, sizes))

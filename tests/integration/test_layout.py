@@ -18,7 +18,7 @@ class LayoutTests(TestCase):
     def test_set_11_input_identity(self):
         # The schema includes the training CLI and optional card encoder source.
         self.assertEqual(schema()["sha256"],
-                         "e6cc8e910387cd4dfaf564660f9a9581e272eb9b435d54eb8c942e32e9ee71b5")
+                         "0d66ee533398317bf52ab31e587c590f512bc910c781ad52621d7ed18540fc0f")
 
     def test_changed_input_is_detected(self):
         original = Path.read_text

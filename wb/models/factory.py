@@ -55,7 +55,8 @@ def create_model(first, args, parser):
         restore_encoder(model, checkpoint)
         if hasattr(model, "cards"):
             mode = mode or model.cards.mode
-            if mode != model.cards.mode and (model.cards.mode, mode) != ("static", "shared"):
+            if mode != model.cards.mode and (model.cards.mode, mode) not in (
+                    ("static", "shared"), ("static", "transformer"), ("shared", "transformer")):
                 parser.error("指定したカードエンコーダーと保存済みモデルが一致しません")
         upgrade_rotation_weights(state)
         expand_candidate_weights(state, model, EXTRA_WIDTH[args.candidate_features])
@@ -74,4 +75,10 @@ def create_model(first, args, parser):
         if args.fusion_count and not hasattr(model, "fusion_count"):
             from wb.models.count import attach_count
             attach_count(model)
+    if hasattr(model, "fusion_count") and hasattr(model, "cards"):
+        # Adam uses registration order. A count checkpoint upgraded with a
+        # card encoder must have the same order as a fresh --resume model.
+        count = model.fusion_count
+        del model.fusion_count
+        model.fusion_count = count
     return model, width

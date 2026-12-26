@@ -56,7 +56,7 @@ def slots(contexts):
 class CardEncoder(nn.Module):
     def __init__(self, mode, hidden):
         super().__init__()
-        if mode not in ("static", "shared"):
+        if mode not in ("static", "shared", "transformer"):
             raise ValueError(f"unknown card encoder: {mode}")
         self.mode = mode
         self.register_buffer("printed", static_table(), persistent=False)
@@ -64,10 +64,18 @@ class CardEncoder(nn.Module):
         identity.update(self.printed.numpy().tobytes())
         self.table_sha256 = identity.hexdigest()
         self.static = nn.Linear(STATIC_WIDTH, 8, bias=False)
-        if mode == "shared":
+        if mode != "static":
             self.entity = nn.Sequential(nn.Linear(8 + 6 + UNIT_WIDTH - 1 + 3, 32),
                                         nn.ReLU(), nn.Linear(32, ENTITY_WIDTH), nn.ReLU())
             self.policy = nn.Linear(POOL_WIDTH, hidden, bias=False)
+
+            if mode == "transformer":
+                self.add_attention()
+
+    def add_attention(self):
+        from wb.models.attention import CardAttention
+        self.attention = CardAttention(ENTITY_WIDTH, self.policy.out_features)
+        self.mode = "transformer"
 
     def forward(self, contexts, embedding):
         table = embedding.weight + self.static(self.printed)
@@ -76,12 +84,15 @@ class CardEncoder(nn.Module):
         ids, dynamic = slots(contexts)
         cards = F.embedding(ids, table, padding_idx=0)
         encoded = self.entity(torch.cat((cards, dynamic), dim=2))
+        if self.mode == "transformer":
+            encoded, memory = self.attention(encoded, ids == 0)
         encoded = encoded.masked_fill(ids.unsqueeze(-1) == 0, 0)
         # Entity activations are nonnegative, so empty slots never dominate maxima.
         pooled = []
         for zone in encoded.split((9, 10, 10), dim=1):
             pooled.extend((zone.sum(1), zone.amax(1)))
-        return table, torch.cat(pooled, dim=1)
+        features = (table, torch.cat(pooled, dim=1))
+        return (*features, memory) if self.mode == "transformer" else features
 
 
 class PooledValue(nn.Module):
@@ -102,18 +113,22 @@ def attach(model, mode, *, migrate=False):
             or getattr(getattr(model, "card_embedding", None), "embedding_dim", None) != 8):
         raise ValueError("カードエンコーダーには H2 と8次元のカード埋め込みが必要です")
     previous = getattr(model, "cards", None)
-    if previous is not None and (previous.mode, mode) != ("static", "shared"):
-        raise ValueError("カードエンコーダーは static から shared に拡張できます")
+    if previous is not None:
+        if previous.mode == "shared" and mode == "transformer":
+            previous.add_attention()
+            return
+        if previous.mode != "static" or mode not in ("shared", "transformer"):
+            raise ValueError("カードエンコーダーは static → shared → transformer の順で拡張できます")
     model.cards = CardEncoder(mode, model.net[0].out_features)
     if previous is not None:
         model.cards.static = previous.static
-    if mode == "shared" and hasattr(model, "value_net"):
+    if mode != "static" and hasattr(model, "value_net"):
         model.value_net = PooledValue(model.value_net)
     if migrate:
         # Start a legacy checkpoint at exactly the same logits and baseline.
         if previous is None:
             nn.init.zeros_(model.cards.static.weight)
-        if mode == "shared":
+        if mode != "static":
             nn.init.zeros_(model.cards.policy.weight)
             if hasattr(model, "value_net"):
                 nn.init.zeros_(model.value_net.zone.weight)

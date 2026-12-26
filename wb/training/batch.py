@@ -71,7 +71,8 @@ def _backward_chunk(model, device, decisions, final_rewards, count,
         sizes = [len(r) for r in rows]
         compact = compact_hierarchy(model) and any(r.layout for r in rows)
         share = (not getattr(model, "hierarchical", False) and os.getenv("WB_SHARE_FUSION") == "1"
-                 and any(r.layout for r in rows) and model.card_embedding.embedding_dim == 8)
+                 and any(r.layout for r in rows) and model.card_embedding.embedding_dim == 8
+                     and not hasattr(getattr(model, "cards", None), "attention"))
         packed_targets = torch.device(device).type == "cuda"
         if packed_targets:
             contexts, moves, lengths, choices_tensor, rewards = compact_rows.tensors(

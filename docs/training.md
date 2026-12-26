@@ -172,3 +172,13 @@ python train.py --config configs/train.yaml --config configs/phase5.yaml --load 
 `--fusion-count` は階層型融合を有効化し、融合元ごとの確率を「枚数の確率 × その枚数での素材集合の条件付き確率」に分けます。局面と融合元から1〜8枚を採点し、選べない枚数を除外します。枚数ヘッドは初期状態で1枚に +1 のバイアスを持ちます。導入時に融合の選択分布が変わるため、追加前後を同一 seed で比較してください。枚数は保存した重みから自動復元します。
 
 既存の `--hierarchical-fusion` 単独では従来の計算を維持します。枚数学習では全合法部分集合に展開して正規化するため、候補の多い局面でメモリ使用量が増えます。`compare.py --report` の複数枚融合数と勝率の両方を確認してください。
+
+## 第6段階　手札・盤面と候補手の Attention
+
+```powershell
+python train.py --config configs/train.yaml --config configs/phase5.yaml --config configs/phase6.yaml --load checkpoints/opponents/policy1000000_I_G_3l.pt --algorithm ppo --games 1024
+```
+
+`--card-encoder transformer` は自分の手札9枠と双方の場20枠をゾーン別に区別します。空き枠をマスクし、常に有効な集約トークンを加えた32次元・4ヘッドのTransformerを1層使います。方策と価値が局面表現を共有し、候補手をクエリにした交差注意を方策に加えます。従来の H2 入力はそのまま残ります。
+
+旧モデル、static、shared から追加できます。追加部分の出力をゼロ初期化するため、エンコーダーだけを変更した直後は従来の予測を維持します。第5段階を外して単独で比較する場合は `configs/phase5.yaml` を省き、枚数ヘッドのないモデルを読み込みます。保存済みのヘッドは自動復元されます。メモリに余裕がない場合は `--train-chunk` を小さくしてください。
