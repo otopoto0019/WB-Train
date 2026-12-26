@@ -15,6 +15,7 @@ OPTIONS = {
     "training": {"algorithm", "gae_lambda", "ppo_clip", "ppo_epochs", "value_metrics",
                  "games", "device", "workers", "batch_size", "train_chunk", "seed", "lr",
                  "rollout_jobs", "entropy_coef", "entropy_lr", "entropy_min", "entropy_max",
+                 "search_data", "search_batch", "search_coef",
                  "lethal_data", "lethal_coef", "lethal_batch", "state_every", "target_entropy", "policy_clip", "value_clip", "load", "output"},
     "model": {"fusion_count", "card_encoder", "depth", "hidden", "candidate_features", "hierarchical_fusion"},
     "self_play": {"opponent_sampling", "pfsp_uniform", "self_rate", "opponent_action", "p1", "p2", "opponents"},

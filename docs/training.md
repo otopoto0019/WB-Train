@@ -182,3 +182,35 @@ python train.py --config configs/train.yaml --config configs/phase5.yaml --confi
 `--card-encoder transformer` は自分の手札9枠と双方の場20枠をゾーン別に区別します。空き枠をマスクし、常に有効な集約トークンを加えた32次元・4ヘッドのTransformerを1層使います。方策と価値が局面表現を共有し、候補手をクエリにした交差注意を方策に加えます。従来の H2 入力はそのまま残ります。
 
 旧モデル、static、shared から追加できます。追加部分の出力をゼロ初期化するため、エンコーダーだけを変更した直後は従来の予測を維持します。第5段階を外して単独で比較する場合は `configs/phase5.yaml` を省き、枚数ヘッドのないモデルを読み込みます。保存済みのヘッドは自動復元されます。メモリに余裕がない場合は `--train-chunk` を小さくしてください。
+
+## 第7段階　探索の蒸留と世代別の自己対戦
+
+### 1回だけ学習する
+
+次の例は同梱のAから教師を作り、第5・6段階の機能を付けたモデルをCPUで学習します。学習済みモデルを使う場合は `$model` を価値重み付きの H2 チェックポイントに変更します。
+
+```powershell
+$model = "checkpoints/opponents/policy1000000_I_G_3l.pt"
+python tools/collect_search.py --model $model --games 16 --seed 30000000 --output runs/search.pt
+python train.py --config configs/train.yaml --config configs/phase5.yaml --config configs/phase6.yaml --config configs/phase7.yaml --load $model --search-data runs/search.pt --device cpu --workers 2 --batch-size 8 --games 32 --state-every 16
+```
+
+教師の生成では通常の最大確率の手で自己対戦を続け、各局面を複製して第4段階の探索を行います。既定は5ターン目から、48ノード、評価差0.02超で、`--turn`、`--nodes`、`--margin` で調整できます。初期 seed とそれまでの手順から別の Python 環境で再生し、C++ ライブラリがあればそちらでも検証します。再生できない場合や教師が0件の場合は停止します。出力には新規のファイル名を指定してください。
+
+| 教師にする初手 | 検証内容 | 損失の重み |
+|---|---|---:|
+| 自ターン内の確定勝利 | 最終手で実際に勝つ。各ターン最初の1件まで | 1 |
+| 盤面評価の改善 | 通常の初手を変更し、合法にターンを終え、探索スコア差が閾値を超える。勝敗は未確定 | 0.25 |
+
+確定勝利だけで比較するには生成時に `--wins-only` を指定します。訓練時は `--search-data` を指定した場合だけ、各更新で最大 `--search-batch` 局面（既定32）の重み付き負の対数尤度を平均し、`--search-coef`（既定0.5）を掛けて方策側の損失に加えます。ログの `search_weighted_nll` は係数を掛ける前の値です。探索結果を自己対戦の行動履歴や価値の正解に混ぜません。第2段階の `--lethal-data` とは形式と抽選を分けています。再開時に教師ファイルの内容が変わっていると停止します。
+
+### 教師を更新しながら学習する
+
+```powershell
+python tools/selfplay_search.py --model runs/your_run/checkpoints/final.pt --output runs/league01 --rounds 2 --collect-games 32 --games 4096 --pairs 512 --device cuda
+```
+
+- 入力は H2、8次元埋め込み、隠れ層64×3、価値重み付きです。保存済みのモデル構造を引き継ぐため、枚数学習・Transformer を使う場合は上の学習で得た `final.pt` を指定します。CPUなら `--device cpu --workers 2 --batch-size 8` を指定できます。
+- 各世代で現在の基準モデルから教師を再収集し、同じ重みから新しいAdamで学習します。既定で自己対戦75%、残りはA・基準モデル・直近2候補を対象にPFSPで抽選し、PPOを2エポック実行します。教師生成・学習・評価は世代をまたいでも別々のseed範囲です。
+- 評価は探索を無効にし、同一seedで先後を交換します。128ペア以上かつseed単位のブートストラップ95%信頼区間の下限が50%を超えた場合に候補を採用します。この閾値は運用上の初期設定です。複数世代から選抜したモデルの実力は別途未使用のseedと相手で評価してください。
+- 新規出力先の `round_NNN/` に `teacher.pt`、`train/`、`candidate.pt`、`comparison.json` を保存します。採否は `rounds.json`、完走時の基準モデルは `best.pt` です。採用がなければ最初のモデルを維持します。

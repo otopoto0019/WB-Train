@@ -25,6 +25,9 @@ def read(path):
         from wb.training.experiments import DEFAULTS
         data["contract"].update(DEFAULTS)
     data["contract"].setdefault("fusion_count", False)
+    data["contract"].setdefault("search_sha256", None)
+    data["contract"].setdefault("search_batch", 32)
+    data["contract"].setdefault("search_coef", .5)
     return data
 
 
@@ -33,7 +36,9 @@ def contract(args):
     from wb.training.config import OPTIONS
 
     options = {key: getattr(args, key) for section in OPTIONS.values() for key in section
-               if key not in ("lethal_data", "games", "output", "load", "state_every", "opponents", "p1", "p2")}
+               if key not in ("search_data", "lethal_data", "games", "output", "load", "state_every", "opponents", "p1", "p2")}
+    options["search_sha256"] = (hashlib.sha256(args.search_data.read_bytes()).hexdigest()
+                                if args.search_data else None)
     options["lethal_sha256"] = (hashlib.sha256(args.lethal_data.read_bytes()).hexdigest()
                                 if args.lethal_data else None)
     files = [deck_path(args.p1), deck_path(args.p2), *args.opponents]

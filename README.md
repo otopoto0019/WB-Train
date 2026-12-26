@@ -68,6 +68,17 @@ python compare.py checkpoints/opponents/policy1000000_I_G_3l.pt checkpoints/oppo
 
 同じ学習コマンドに `--algorithm ppo` を加えると、収集した対局を複数回使う実験になります。[PFSP・GAE・PPOの比較方法](docs/training.md#対戦相手と学習方式の比較) を参照してください。
 
+### 第4〜7段階の探索・モデル拡張・自己対戦
+
+| 段階 | 使い方 |
+|---|---|
+| 4　自ターン探索 | `compare.py` に `--beam after` を追加。価値重みが必要 |
+| 5　融合枚数の学習 | `train.py` に `--config configs/phase5.yaml` を追加 |
+| 6　カードと候補手のAttention | `train.py` に `--config configs/phase6.yaml` を追加 |
+| 7　探索蒸留・世代更新 | `tools/collect_search.py` と `train.py --search-data`、または `tools/selfplay_search.py` |
+
+既存モデルでの比較、CPUでの試行、世代更新の手順は[学習ガイド](docs/training.md)にあります。
+
 ### 融合方式の比較・リーサル計測・再開
 
 ```powershell

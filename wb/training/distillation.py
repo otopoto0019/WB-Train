@@ -1,4 +1,4 @@
-"""Verified own-turn wins, kept separate from rollout actions and returns."""
+"""Own-turn wins and search recommendations, kept separate from rollout actions and returns."""
 import random
 
 import torch
@@ -9,29 +9,32 @@ from wb.models.cards import slots
 from wb.models.projection import split_logits
 
 FORMAT = "wb-lethal-h2-v1"
+SEARCH_FORMAT = "wb-search-h2-v1"
 
 
-def pack(rows, metadata):
+def pack(rows, metadata, *, kind=FORMAT):
     if not rows:
-        raise ValueError("検証済みのリーサルがありません。局数か探索予算を増やしてください")
+        raise ValueError("収集できた教師局面がありません。局数か探索予算を増やしてください")
     contexts, moves, positives = zip(*rows)
-    return dict(format=FORMAT, schema=schema()["sha256"], metadata=metadata,
+    return dict(format=kind, schema=schema()["sha256"], metadata=metadata,
                 contexts=torch.stack(contexts), moves=torch.cat(moves),
                 sizes=[len(m) for m in moves], positive=torch.cat(positives))
 
 
-def winning_set_loss(logits, positive, sizes):
+def winning_set_loss(logits, positive, sizes, weights=None):
     """Mean negative log probability of taking any verified winning action."""
     wins = logits.masked_fill(~positive, -torch.inf)
-    return torch.stack([x.logsumexp(0) - y.logsumexp(0)
-                        for x, y in zip(logits.split(sizes), wins.split(sizes))]).mean()
+    loss = torch.stack([x.logsumexp(0) - y.logsumexp(0)
+                        for x, y in zip(logits.split(sizes), wins.split(sizes))])
+    return loss.mean() if weights is None else (loss * weights).mean()
 
 
 class Teacher:
-    def __init__(self, path):
+    def __init__(self, path, *, search=False):
         data = torch.load(path, map_location="cpu", weights_only=True)
-        if data.get("format") != FORMAT or not compatible(data.get("schema")):
-            raise ValueError("リーサル教師データの形式または入力スキーマが異なります")
+        self.stream = "search" if search else "lethal"
+        if data.get("format") != (SEARCH_FORMAT if search else FORMAT) or not compatible(data.get("schema")):
+            raise ValueError("教師データの形式または入力スキーマが異なります")
         sizes = data["sizes"]
         if not sizes or any(type(n) is not int or n < 2 for n in sizes):
             raise ValueError("教師データの合法手数が不正です")
@@ -51,13 +54,30 @@ class Teacher:
         if not all(p.any() for p in self.positive):
             raise ValueError("正解手がない教師局面があります")
 
+        self.weights = None
+        if search:
+            proofs = data["metadata"]["proofs"]
+            if len(proofs) != len(sizes):
+                raise ValueError("探索記録数が一致しません")
+            for record, mask in zip(proofs, self.positive):
+                target = record["target"]
+                if (type(record["won"]) is not bool or not 0 <= target < len(mask)
+                        or not mask[target] or mask.sum() != 1 or not record["line"]):
+                    raise ValueError("探索記録と教師手が一致しません")
+                if not record["won"] and (record["line"][-1] != ("end",)
+                        or target == record["greedy"] or record["baseline"] is None
+                        or not record["score"] > record["baseline"] + data["metadata"]["margin"]):
+                    raise ValueError("改善幅の不足した探索手です")
+            self.weights = torch.tensor([1. if p["won"] else .25 for p in proofs])
+
     def loss(self, model, device, batch, seed, update):
         # A separate stream indexed by optimizer update also reproduces resumed runs.
-        rng = random.Random(f"lethal:{seed}:{update}")
+        rng = random.Random(f"{self.stream}:{seed}:{update}")
         indices = rng.sample(range(len(self.moves)), min(batch, len(self.moves)))
         sizes = [len(self.moves[i]) for i in indices]
         contexts = self.contexts[indices].to(device)
         moves = torch.cat([self.moves[i] for i in indices]).to(device)
         positive = torch.cat([self.positive[i] for i in indices]).to(device)
         logits = split_logits(model, contexts, moves, sizes)
-        return winning_set_loss(logits.float(), positive, sizes)
+        weights = self.weights[indices].to(device) if self.weights is not None else None
+        return winning_set_loss(logits.float(), positive, sizes, weights)

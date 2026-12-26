@@ -128,6 +128,11 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
               f"定期診断={vram.probe}局, 中間保存={vram.save}局, 追加の解放閾値={vram.trim or 'なし'} MiB")
     offset = checkpoint.games if checkpoint else 0
     updates = checkpoint.updates if checkpoint else 0
+    search_teacher = None
+    if getattr(args, "search_data", None) and args.search_coef:
+        from wb.training.distillation import Teacher
+        search_teacher = Teacher(args.search_data, search=True)
+        print(f"探索教師={len(search_teacher.moves)}局面 係数={args.search_coef}")
     teacher = None
     if getattr(args, "lethal_data", None) and args.lethal_coef:
         from wb.training.distillation import Teacher
@@ -225,7 +230,7 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
         if history and _needs_history(args):
             from wb.training.trajectory import Trajectory
             trajectory = Trajectory(args, model, history, final_rewards, max_rows)
-        lethal_loss = None
+        lethal_loss = search_loss = None
         epochs = args.ppo_epochs if algorithm == "ppo" else 1
         for epoch in range(epochs):
             if epoch:
@@ -255,6 +260,9 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
                 has_decisions = bool(history)
             if not has_decisions:
                 break
+            if search_teacher is not None:
+                search_loss = search_teacher.loss(model, device, args.search_batch, args.seed, updates)
+                (args.search_coef * search_loss).backward()
             if teacher is not None:
                 lethal_loss = teacher.loss(model, device, args.lethal_batch, args.seed, updates)
                 (args.lethal_coef * lethal_loss).backward()
@@ -328,6 +336,8 @@ def _train_loop(args, model, optimizer, summary, stream, clip_stats, pools,
         if trajectory is not None and trajectory.metrics["epochs"]:
             last = trajectory.metrics["epochs"][-1]
             message += f" | PPO KL={last['approx_kl']:.5f} clip={last['clip_fraction']:.2%}"
+        if search_loss is not None:
+            message += f" | search_weighted_nll={search_loss.item():.4f}"
         if lethal_loss is not None:
             message += f" | lethal_nll={lethal_loss.item():.4f}"
         if mean_entropy is not None:

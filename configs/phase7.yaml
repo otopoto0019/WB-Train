@@ -1,0 +1,9 @@
+training:
+  algorithm: ppo
+  ppo_epochs: 2
+  search_batch: 32
+  search_coef: 0.5
+self_play:
+  self_rate: 0.75
+  opponent_sampling: pfsp
+  pfsp_uniform: 0.2
